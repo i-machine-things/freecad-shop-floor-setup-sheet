@@ -36,14 +36,53 @@ def settle(n=10):
     QtGui.QApplication.processEvents()
 
 
+PREFERENCES = {}  # what the test sees in FreeCAD's preferences while they are open
+
+
 def watchdog():
     """Close any dialog that should not be there, so the test never waits for a click."""
     for w in QtGui.QApplication.topLevelWidgets():
-        if isinstance(w, QtGui.QDialog) and w.isVisible() and w.objectName() not in ("sfssMakeDialog", "sfssSettingsDialog"):
+        if not (isinstance(w, QtGui.QDialog) and w.isVisible()):
+            continue
+        if w.metaObject().className() == "Gui::Dialog::DlgPreferencesImp":
+            if not PREFERENCES.get("handled"):
+                preferences_open(w)
+            continue
+        if w.objectName() != "sfssMakeDialog":
             text = w.text() if isinstance(w, QtGui.QMessageBox) else w.windowTitle()
             log("UNEXPECTED dialog %s: %r" % (w.metaObject().className(), text))
             RESULTS.append(False)
             w.reject()
+
+
+def preferences_open(dlg):
+    """In FreeCAD's preferences, opened at this add-on's page: what is shown, a screenshot,
+    the shop name changed on the page, then OK."""
+    PREFERENCES["handled"] = True
+    page = dlg.findChild(QtGui.QWidget, "sfssSettingsPage")
+    PREFERENCES["visible"] = bool(page is not None and page.isVisible())
+    for view in dlg.findChildren(QtGui.QAbstractItemView):
+        model = view.model()
+        if not view.isVisible() or model is None or view.selectionModel() is None:
+            continue
+        selected = view.selectionModel().selectedIndexes()
+        if selected:
+            PREFERENCES["selected"] = selected[0].data()
+            PREFERENCES["group"] = selected[0].parent().data() if selected[0].parent().isValid() else None
+        for row in range(model.rowCount()):
+            group = model.index(row, 0)
+            if group.data() == "CAM":
+                PREFERENCES["cam_pages"] = [model.index(r, 0, group).data() for r in range(model.rowCount(group))]
+    if page is not None:
+        page.findChild(QtGui.QLineEdit, "sfssShop").setText("Shop from Preferences")
+        settle(5)
+        shot(dlg, "preferences.png")
+    for b in dlg.findChildren(QtGui.QDialogButtonBox):
+        ok = b.button(QtGui.QDialogButtonBox.Ok)
+        if ok is not None:
+            ok.click()
+            return
+    dlg.accept()
 
 
 def shot(widget, name):
@@ -58,7 +97,7 @@ def actions_after(container, name):
 
 def main():
     import common
-    from shop_floor_sheet import command, config, data, settings_dialog
+    from shop_floor_sheet import command, config, data, preferences
 
     FreeCADGui.activateWorkbench("CAMWorkbench")
     settle(20)
@@ -71,8 +110,9 @@ def main():
     )
     menus = [m for m in mw.findChildren(QtGui.QMenu) if "CAM_Sanity" in [a.objectName() for a in m.actions()]]
     check(
-        "and in the menu after it, with its settings next",
-        menus and actions_after(menus[0], "CAM_Sanity") == command.COMMAND and actions_after(menus[0], command.COMMAND) == command.SETTINGS_COMMAND,
+        "and in the menu after it (its settings are in Edit > Preferences, not the menu)",
+        menus and actions_after(menus[0], "CAM_Sanity") == command.COMMAND
+        and not any("ShopFloorSetupSheet_Settings" == a.objectName() for m in menus for a in m.actions()),
         [a.objectName() for a in menus[0].actions()] if menus else "no menu",
     )
 
@@ -129,7 +169,30 @@ def main():
     doc.redo()
 
     # --- the settings dialog ---
-    sd = settings_dialog.SettingsDialog(mw)
+    # --- Edit > Preferences > CAM > Shop Floor Setup Sheet, as the Settings button opens it ---
+    dlg = command.MakeDialog(job)
+    dlg.dialog.show()
+    settle(5)
+    dlg.edit_settings()  # FreeCAD's own preferences, modal: the watchdog looks in and clicks OK
+    settle(5)
+    check(
+        "Settings… opens FreeCAD's preferences at the page: CAM > Shop Floor Setup Sheet",
+        PREFERENCES.get("visible") and PREFERENCES.get("selected") == "Shop Floor Setup Sheet" and PREFERENCES.get("group") == "CAM",
+        PREFERENCES,
+    )
+    check(
+        "it comes after CAM's own pages, so CAM's preferences still open on CAM's first page",
+        PREFERENCES.get("cam_pages") and PREFERENCES["cam_pages"][-1] == "Shop Floor Setup Sheet" and len(PREFERENCES["cam_pages"]) > 1,
+        PREFERENCES.get("cam_pages"),
+    )
+    check("OK there saves what was changed on the page", config.load()["shop"]["name"] == "Shop from Preferences", config.load()["shop"])
+    dlg.dialog.reject()
+
+    # --- the page itself, as FreeCAD makes, loads and saves it ---
+    pref = preferences.ShopFloorSetupSheetPreferences()
+    pref.loadSettings()
+    sd = pref.page
+    sd.dialog.resize(760, 520)
     sd.dialog.show()
     settle(10)
     shot(sd.dialog, "settings-sheet.png")
@@ -177,7 +240,8 @@ def main():
     settle(5)
     shot(sd.dialog, "settings-template.png")
     check("Save a copy of the built-in template writes it and picks it", os.path.isfile(copy) and sd.custom.isChecked() and sd.template.text() == copy)
-    sd.accept()
+    pref.saveSettings()
+    sd.dialog.close()
     settle(5)
     s = config.load()
     ops_fields = {f["key"]: f for f in config.section(s, "operations")["fields"]}

@@ -52,7 +52,9 @@ otherwise.
 
 ## Settings
 
-**Shop Floor Setup Sheet Settings…** (CAM menu, or **Settings…** in the Make dialog):
+**Edit > Preferences > CAM > Shop Floor Setup Sheet** (or **Settings…** in the Make dialog, which
+opens it there). The page is added the first time the CAM workbench is opened, after CAM's own
+pages.
 
 ![The settings](docs/images/settings.png)
 

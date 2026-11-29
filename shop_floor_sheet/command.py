@@ -4,10 +4,9 @@
 import FreeCAD
 import FreeCADGui
 
-from . import ICON, SETTINGS_ICON
+from . import ICON
 
 COMMAND = "ShopFloorSetupSheet_Make"
-SETTINGS_COMMAND = "ShopFloorSetupSheet_Settings"
 TITLE = "Shop Floor Setup Sheet"
 
 
@@ -73,6 +72,7 @@ class MakeDialog:
         self.make_button.setObjectName("sfssMake")
         settings = buttons.addButton("Settings…", QtGui.QDialogButtonBox.ActionRole)
         settings.setObjectName("sfssSettings")
+        settings.setToolTip("Edit > Preferences > CAM > Shop Floor Setup Sheet")
         buttons.addButton(QtGui.QDialogButtonBox.Cancel)
         buttons.accepted.connect(d.accept)
         buttons.rejected.connect(d.reject)
@@ -132,18 +132,19 @@ class MakeDialog:
             self.path.setText(path)
 
     def edit_settings(self):
-        from . import config, settings_dialog
+        """FreeCAD's preferences at this add-on's page; then the dialog as they now say."""
+        from . import config, preferences
 
         values = self.values()
-        if settings_dialog.SettingsDialog(self.dialog).exec_():
-            self.settings = config.load()
-            self.load_job()
-            for key, w in self.editors.items():  # keep what was typed
-                if key in values:
-                    if hasattr(w, "setPlainText"):
-                        w.setPlainText(values[key])
-                    else:
-                        w.setText(values[key])
+        preferences.show()
+        self.settings = config.load()
+        self.load_job()
+        for key, w in self.editors.items():  # keep what was typed
+            if key in values:
+                if hasattr(w, "setPlainText"):
+                    w.setPlainText(values[key])
+                else:
+                    w.setText(values[key])
 
     def exec_(self):
         return self.dialog.exec_()
@@ -187,7 +188,7 @@ class MakeSheet:
             "ToolTip": (
                 "Make a printable setup sheet of the selected job for the machine operator:\n"
                 "work offsets, stock, tools, operations, times, notes and sign-off.\n"
-                "What it shows is set in Shop Floor Setup Sheet Settings."
+                "What it shows is set in Edit > Preferences > CAM > Shop Floor Setup Sheet."
             ),
         }
 
@@ -220,23 +221,6 @@ class MakeSheet:
         QtGui.QApplication.restoreOverrideCursor()
 
 
-class EditSettings:
-    def GetResources(self):
-        return {
-            "Pixmap": SETTINGS_ICON,
-            "MenuText": TITLE + " Settings…",
-            "ToolTip": "Choose what the shop floor setup sheet shows, and how.",
-        }
-
-    def IsActive(self):
-        return True
-
-    def Activated(self):
-        from . import settings_dialog
-
-        settings_dialog.SettingsDialog(FreeCADGui.getMainWindow()).exec_()
-
-
 class _Manipulator:
     """Puts the button right after FreeCAD's Sanity Check, in the CAM workbench only (its
     commands are nowhere else): in its toolbar (before Post, which follows Sanity Check there:
@@ -246,10 +230,7 @@ class _Manipulator:
         return [{"insert": COMMAND, "toolItem": "CAM_PostTools"}]
 
     def modifyMenuBar(self):
-        return [
-            {"insert": COMMAND, "menuItem": "CAM_Sanity", "after": ""},
-            {"insert": SETTINGS_COMMAND, "menuItem": COMMAND, "after": ""},
-        ]
+        return [{"insert": COMMAND, "menuItem": "CAM_Sanity", "after": ""}]
 
     def modifyContextMenu(self, recipient):
         if recipient == "Tree":
@@ -259,8 +240,12 @@ class _Manipulator:
 
 def register():
     FreeCADGui.addCommand(COMMAND, MakeSheet())
-    FreeCADGui.addCommand(SETTINGS_COMMAND, EditSettings())
     if not getattr(FreeCADGui, "_ShopFloorSetupSheetManipulator", None):
         FreeCADGui._ShopFloorSetupSheetManipulator = _Manipulator()
         FreeCADGui.addWorkbenchManipulator(FreeCADGui._ShopFloorSetupSheetManipulator)
+    try:  # the settings' page in Edit > Preferences; the button does not depend on it
+        from . import preferences
 
+        preferences.register()
+    except Exception as e:
+        FreeCAD.Console.PrintError("Shop Floor Setup Sheet: no preferences page (%s)\n" % e)

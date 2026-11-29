@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: LGPL-2.1-or-later
-"""The settings of the shop floor setup sheet: what it shows, in what order and under what
-names, the job's own fields, the sign-off boxes, where it is saved and which template lays it
-out."""
+"""The settings of the shop floor setup sheet, a page of FreeCAD's preferences (Edit >
+Preferences > CAM > Shop Floor Setup Sheet): what it shows, in what order and under what names,
+the job's own fields, the sign-off boxes, where it is saved and which template lays it out."""
 
 import copy
 import shutil
@@ -10,7 +10,8 @@ from PySide import QtCore, QtGui
 
 from . import TEMPLATE, config, render
 
-TITLE = "Shop Floor Setup Sheet Settings"
+TITLE = "Shop Floor Setup Sheet"
+PAGE = "ShopFloorSetupSheetPreferences"  # the page's name in FreeCAD's preferences (its class)
 CHECKED = QtCore.Qt.Checked
 UNCHECKED = QtCore.Qt.Unchecked
 
@@ -64,14 +65,17 @@ def _move(widget, rows, delta):
     return j
 
 
-class SettingsDialog:
-    def __init__(self, parent=None, settings=None):
+class SettingsWidget:
+    """The settings' tabs, with Import, Export and Restore defaults: the preference page's
+    form."""
+
+    def __init__(self, settings=None):
         self.settings = copy.deepcopy(settings or config.load())
-        d = self.dialog = QtGui.QDialog(parent)
-        d.setObjectName("sfssSettingsDialog")
+        d = self.dialog = QtGui.QWidget()  # the parent of the questions it asks
+        d.setObjectName("sfssSettingsPage")
         d.setWindowTitle(TITLE)
-        d.resize(760, 560)
         layout = QtGui.QVBoxLayout(d)
+        layout.setContentsMargins(0, 0, 0, 0)
         self.tabs = QtGui.QTabWidget()
         layout.addWidget(self.tabs)
         self._sheet_tab()
@@ -91,10 +95,6 @@ class SettingsDialog:
             b.clicked.connect(slot)
             row.addWidget(b)
         row.addStretch(1)
-        buttons = QtGui.QDialogButtonBox(QtGui.QDialogButtonBox.Ok | QtGui.QDialogButtonBox.Cancel)
-        buttons.accepted.connect(self.accept)
-        buttons.rejected.connect(d.reject)
-        row.addWidget(buttons)
         layout.addLayout(row)
         self.load()
 
@@ -638,20 +638,74 @@ class SettingsDialog:
         self.settings = config.defaults()
         self.load()
 
-    # --- OK ---------------------------------------------------------------------------------
+    # --- saving -----------------------------------------------------------------------------
 
-    def accept(self):
+    def save(self):
+        """Save the settings. A template that cannot be used is not taken: the one saved before
+        is kept, and a warning says why. Returns False then."""
         s = self.collect()
+        ok = True
         if s["template"]:
             try:
                 with open(s["template"], encoding="utf-8") as f:
                     render.check(f.read())
             except (OSError, render.TemplateError) as e:
-                QtGui.QMessageBox.warning(self.dialog, TITLE, "The template %s cannot be used: %s" % (s["template"], e))
-                self.tabs.setCurrentIndex(self.tabs.count() - 1)
-                return
+                ok = False
+                s["template"] = config.load().get("template", "")
+                QtGui.QMessageBox.warning(
+                    self.dialog,
+                    TITLE,
+                    "The template %s cannot be used: %s\n\nThe other settings are saved; the template "
+                    "stays %s." % (self.template.text(), e, s["template"] or "the built-in one"),
+                )
         config.save(s)
-        self.dialog.accept()
+        return ok
 
-    def exec_(self):
-        return self.dialog.exec_()
+
+class ShopFloorSetupSheetPreferences:
+    """The settings as a page of FreeCAD's preferences: Edit > Preferences > CAM > Shop Floor
+    Setup Sheet. FreeCAD makes it when the preferences open, loads it, and saves it on OK or
+    Apply."""
+
+    def __init__(self, parent=None):
+        self.page = SettingsWidget()
+        self.form = self.page.dialog
+
+    def loadSettings(self):
+        self.page.settings = config.load()
+        self.page.load()
+
+    def saveSettings(self):
+        self.page.save()
+
+
+_ADDED = []
+
+
+def _workbench_activated(name):
+    import FreeCADGui
+
+    if name == "CAMWorkbench" and not _ADDED:
+        _ADDED.append(True)
+        FreeCADGui.addPreferencePage(ShopFloorSetupSheetPreferences, "CAM")
+
+
+def register():
+    """The page goes in the CAM group after CAM's own pages, which CAM adds when it is first
+    opened: so it is added then too (the button is only in CAM)."""
+    import FreeCADGui
+
+    FreeCADGui.getMainWindow().workbenchActivated.connect(_workbench_activated)
+    try:
+        wb = FreeCADGui.activeWorkbench()  # raises while FreeCAD starts
+    except Exception:
+        wb = None
+    if wb is not None and wb.name() == "CAMWorkbench":
+        _workbench_activated("CAMWorkbench")
+
+
+def show():
+    """FreeCAD's preferences, at this page."""
+    import FreeCADGui
+
+    FreeCADGui.showPreferencesByName("CAM", PAGE)
