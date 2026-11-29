@@ -1,0 +1,23 @@
+<?xml version="1.0" encoding="UTF-8" standalone="no" ?>
+<package format="1" xmlns="https://wiki.freecad.org/Package_Metadata">
+  <name>Shop Floor Setup Sheet</name>
+  <description>A printable setup sheet for the machine operator, made from a CAM job by its own post-processor: work offsets and rotary positions, stock, tools, operations, cycle time, your own job fields, notes and sign-off. Every section, field, label and the layout itself are yours to set.</description>
+  <version>0.1.0</version>
+  <date>2026-11-29</date>
+  <freecadmin>26.3.0</freecadmin>
+  <maintainer email="allann2020@gmail.com">Allan Noble</maintainer>
+  <license file="LICENSE">LGPL-2.1-or-later</license>
+  <url type="repository" branch="main">https://github.com/i-machine-things/freecad-shop-floor-setup-sheet</url>
+  <icon>shop_floor_sheet/resources/ShopFloorSetupSheet.svg</icon>
+  <tag>CAM</tag>
+  <tag>setup sheet</tag>
+  <tag>operator</tag>
+  <tag>shop floor</tag>
+  <content>
+    <other>
+      <name>Shop Floor Setup Sheet</name>
+      <description>CAM command: a printable setup sheet of a job for the machine operator</description>
+      <subdirectory>./</subdirectory>
+    </other>
+  </content>
+</package>

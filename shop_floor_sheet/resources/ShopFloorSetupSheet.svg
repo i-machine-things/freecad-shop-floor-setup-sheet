@@ -1,0 +1,19 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<svg xmlns="http://www.w3.org/2000/svg" width="64" height="64" viewBox="0 0 64 64">
+  <title>Shop Floor Setup Sheet</title>
+  <!-- the clipboard -->
+  <rect x="9" y="7" width="40" height="53" rx="3" fill="#a5774a" stroke="#5e3f22" stroke-width="2"/>
+  <!-- the sheet -->
+  <rect x="14" y="13" width="30" height="42" fill="#ffffff" stroke="#8a8f94" stroke-width="1"/>
+  <!-- the clip -->
+  <rect x="21" y="4" width="16" height="8" rx="2" fill="#b8bcc0" stroke="#4d5257" stroke-width="1.5"/>
+  <!-- the heading band and the lines of the sheet -->
+  <rect x="17" y="17" width="24" height="4" fill="#2f3438"/>
+  <path d="M17 26 H33 M17 31 H36 M17 36 H31 M17 41 H35 M17 46 H29" stroke="#6b7177" stroke-width="2"/>
+  <!-- an end mill over the corner -->
+  <g transform="rotate(-30 47 40)">
+    <rect x="43" y="17" width="9" height="14" rx="1" fill="#c9ced3" stroke="#3a3f44" stroke-width="1.5"/>
+    <path d="M44 31 H51 V48 L47.5 51 L44 48 Z" fill="#4a90d9" stroke="#1f4f80" stroke-width="1.5"/>
+    <path d="M44 36 L51 33 M44 41 L51 38 M44 46 L51 43" stroke="#1f4f80" stroke-width="1.5"/>
+  </g>
+</svg>

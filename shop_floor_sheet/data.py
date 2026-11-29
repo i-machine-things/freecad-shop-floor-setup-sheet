@@ -1,0 +1,554 @@
+# SPDX-License-Identifier: LGPL-2.1-or-later
+"""What the sheet says about a job: everything a template can show, formatted in the
+program's units."""
+
+import datetime
+import os
+import re
+
+import FreeCAD
+
+from . import config, trace
+
+JOB_FIELDS_PROPERTY = "ShopFloorFields"
+PROPERTY_GROUP = "Shop Floor Setup Sheet"
+
+
+# --- the job's own fields, saved on the job --------------------------------------------------
+
+
+def job_field_values(job, settings):
+    """{key: value} for the job's own fields: saved on the job, else the field's default."""
+    saved = dict(getattr(job, JOB_FIELDS_PROPERTY, {}) or {})
+    return {f["key"]: saved.get(f["key"], f.get("default", "")) for f in settings["job_fields"]}
+
+
+def store_job_fields(job, values):
+    """Save values on the job (a map property in the Shop Floor Setup Sheet group). Returns
+    True if anything changed."""
+    if not hasattr(job, JOB_FIELDS_PROPERTY):
+        job.addProperty(
+            "App::PropertyMap",
+            JOB_FIELDS_PROPERTY,
+            PROPERTY_GROUP,
+            "The job's own fields on its shop floor setup sheet: part number, revision, notes...",
+        )
+    current = dict(getattr(job, JOB_FIELDS_PROPERTY) or {})
+    new = dict(current)
+    new.update({k: str(v) for k, v in values.items()})
+    if new == current:
+        return False
+    setattr(job, JOB_FIELDS_PROPERTY, new)
+    return True
+
+
+# --- units ---------------------------------------------------------------------------------
+
+
+class Units:
+    """Lengths, feeds, times and angles as the sheet writes them."""
+
+    def __init__(self, inch, decimals, trim):
+        self.inch = inch
+        self.decimals = decimals["inch"] if inch else decimals["mm"]
+        self.trim = trim
+        self.name = "inch" if inch else "mm"
+        self.unit = "in" if inch else "mm"
+
+    def _num(self, value, decimals):
+        text = "%.*f" % (decimals, value)
+        if self.trim and "." in text:
+            text = text.rstrip("0").rstrip(".")
+        if text in ("-0", ""):
+            text = "0"
+        return text
+
+    def number(self, mm):
+        return self._num(mm / 25.4 if self.inch else mm, self.decimals)
+
+    def length(self, mm):
+        if mm is None:
+            return ""
+        return "%s %s" % (self.number(mm), self.unit)
+
+    def point(self, p):
+        return "X%s Y%s Z%s" % tuple(self.number(v) for v in p)
+
+    def size(self, d):
+        return "%s × %s × %s %s" % (self.number(d[0]), self.number(d[1]), self.number(d[2]), self.unit)
+
+    def feed(self, mm_per_s):
+        if not mm_per_s:
+            return ""
+        per_min = mm_per_s * 60.0 / (25.4 if self.inch else 1.0)
+        return "%s %s/min" % (self._num(per_min, 2 if self.inch else 0), self.unit)
+
+
+def duration(seconds):
+    s = int(round(seconds))
+    h, s = divmod(s, 3600)
+    m, s = divmod(s, 60)
+    if h:
+        return "%dh %02dm %02ds" % (h, m, s)
+    if m:
+        return "%dm %02ds" % (m, s)
+    return "%ds" % s
+
+
+def angle(value):
+    return ("%.3f" % value).rstrip("0").rstrip(".") + "°"
+
+
+def rotary_text(rotary):
+    return " ".join("%s%s" % (k, angle(v)) for k, v in sorted(rotary.items()))
+
+
+def _user_inch():
+    try:
+        unit = FreeCAD.Units.Quantity(1.0, FreeCAD.Units.Length).getUserPreferred()[2]
+        return unit.strip() in ("in", '"', "thou", "ft", "'")
+    except Exception:
+        return False
+
+
+# --- the job -------------------------------------------------------------------------------
+
+
+def _name(obj):
+    return getattr(obj, "Name", None)
+
+
+def base_op(op):
+    try:
+        import Path.Dressup.Utils as PathDressup
+
+        return PathDressup.baseOp(op)
+    except Exception:
+        return op
+
+
+def _words_of_class(obj):
+    mod = type(getattr(obj, "Proxy", None)).__module__ or ""
+    name = mod.rsplit(".", 1)[-1]
+    name = {"LeadInOut": "Lead In/Out", "DogboneII": "Dogbone", "Dogbone": "Dogbone"}.get(name, name)
+    return re.sub(r"(?<=[a-z])(?=[A-Z])", " ", name)
+
+
+def op_type(op):
+    base = base_op(op)
+    kind = _words_of_class(base)
+    dressups = []
+    o = op
+    while o is not None and o is not base:
+        dressups.append(_words_of_class(o))
+        o = getattr(o, "Base", None)
+    return "%s (%s)" % (kind, ", ".join(reversed(dressups))) if dressups else kind
+
+
+def program_frame(job):
+    """The placement program zero is at in the document: the job's WCS (CAM WCS), else the
+    document's origin."""
+    wcs = getattr(job, "WorkCoordinateSystem", None)
+    return wcs.Placement if wcs is not None else FreeCAD.Placement()
+
+
+def _box_in(shape, frame):
+    s = shape.copy()
+    s.Placement = frame.inverse().multiply(s.Placement)
+    return s.BoundBox
+
+
+def tool_value(tc, name):
+    """A tool bit's attribute, or None."""
+    tool = getattr(tc, "Tool", None)
+    if tool is None or not hasattr(tool, name):
+        return None
+    return getattr(tool, name)
+
+
+def _quantity_text(value, units):
+    if value is None:
+        return ""
+    unit = getattr(value, "Unit", None)
+    if unit is not None and hasattr(value, "Value"):
+        try:
+            if unit == FreeCAD.Units.Length:
+                return units.length(value.Value)
+            if unit == FreeCAD.Units.Angle:
+                return angle(value.Value)
+            if unit == FreeCAD.Units.Velocity:
+                return units.feed(value.Value)
+        except Exception:
+            pass
+        return value.UserString
+    if isinstance(value, float):
+        return ("%.4f" % value).rstrip("0").rstrip(".")
+    if isinstance(value, (list, tuple)):
+        return ", ".join(str(v) for v in value)
+    return str(value)
+
+
+def spindle_text(tc):
+    speed = float(getattr(tc, "SpindleSpeed", 0.0) or 0.0)
+    if not speed:
+        return ""
+    way = {"Forward": "CW", "Reverse": "CCW"}.get(getattr(tc, "SpindleDir", ""), "")
+    return ("%d rpm %s" % (round(speed), way)).strip()
+
+
+def _document_trace(job):
+    """The program as the document has it, when it cannot be posted: each active operation's
+    placed toolpath, under its plane's work offset or the job's first."""
+    import Path.Base.Util as PathUtil
+    import PathScripts.PathUtils as PathUtils
+
+    tr = trace.Trace()
+    first = job.Fixtures[0] if getattr(job, "Fixtures", None) else ""
+    frame = program_frame(job)
+    for op in job.Operations.Group:
+        if not getattr(op, "Active", True) or not hasattr(op, "Path"):
+            continue
+        path = PathUtils.getPathWithPlacement(op)
+        if not frame.isIdentity():
+            path = PathUtil.applyPlacementToPath(frame.inverse(), path)
+        base = base_op(op)
+        tc = getattr(base, "ToolController", None)
+        st, _ = trace.path_stats(path.Commands, trace.rapid_rates(tc, None))
+        plane = getattr(base, "Workplane", None)
+        tr.operations.append(
+            {
+                "op": op,
+                "section": "",
+                "tool": tc,
+                "fixture": getattr(plane, "Fixture", "") or first,
+                "rotary": {},
+                "stats": st,
+            }
+        )
+    return tr
+
+
+def trace_job(job):
+    """The Trace of job's program: from its post-processor, else from the document."""
+    items, post, note = trace.post_items(job)
+    machine = None
+    if getattr(job, "Machine", ""):
+        try:
+            from Machine.models.machine import MachineFactory
+
+            machine = MachineFactory.get_machine(job.Machine)
+        except Exception:
+            machine = None
+    if items is not None:
+        tr = trace.walk(items, machine, base_op)
+    else:
+        tr = _document_trace(job)
+        tr.note = note
+    tr.post = post
+    tr.machine = machine
+    return tr
+
+
+def program_number(job, machine):
+    number = 0
+    if machine is not None:
+        try:
+            number = int(machine.postprocessor_properties.get("program_number", 0) or 0)
+        except (TypeError, ValueError):
+            number = 0
+    if number:
+        return "O%d" % number
+    out = getattr(job, "LastPostProcessOutput", "") or ""
+    if out:
+        return os.path.splitext(os.path.basename(out))[0]
+    return job.Label
+
+
+def collect(job, settings, job_values=None, pictures=None):
+    """The sheet's data for job: a dict for the template (see the README's template reference).
+    job_values: the job's own fields (default: as saved on the job). pictures: {"setup": data
+    URI, "tools": {tool number: data URI}} (made in the GUI)."""
+    pictures = pictures or {}
+    tr = trace_job(job)
+    machine = getattr(tr, "machine", None)
+    if settings["units"] == "inch":
+        inch = True
+    elif settings["units"] == "mm":
+        inch = False
+    elif tr.units:
+        inch = tr.units == "G20"
+    else:
+        inch = _user_inch()
+    u = Units(inch, settings["decimals"], settings.get("trim_zeros", True))
+    jv = job_values if job_values is not None else job_field_values(job, settings)
+    frame = program_frame(job)
+    checks = []
+    if tr.note:
+        checks.append(
+            "The program could not be read from the post-processor (%s), so this sheet is made "
+            "from the document's toolpaths: no index positions, and positions in the %s's "
+            "coordinates." % (tr.note, "WCS" if getattr(job, "WorkCoordinateSystem", None) else "document")
+        )
+
+    # --- operations ---
+    ops = []
+    n = len(tr.operations)
+    total = trace.Stats()
+    tools_order = []
+    tool_ops = {}
+    for i, e in enumerate(tr.operations):
+        op, st, tc = e["op"], e["stats"], e["tool"]
+        base = base_op(op)
+        total.add(st)
+        number = getattr(tc, "ToolNumber", None)
+        if tc is not None and _name(tc) not in [_name(t) for t in tools_order]:
+            tools_order.append(tc)
+        tool_ops.setdefault(_name(tc), []).append(e)
+        plane = getattr(base, "Workplane", None)
+        time = st.time
+        flag = st.no_feed > 1e-9 or st.no_rapid_rate
+        v = {
+            "number": "%d/%d" % (i + 1, n),
+            "name": op.Label,
+            "type": op_type(op),
+            "comment": getattr(base, "Comment", "") or "",
+            "tool": ("T%s %s" % (number, getattr(getattr(tc, "Tool", None), "Label", ""))).strip() if tc is not None else "",
+            "tool_number": "T%s" % number if number is not None else "",
+            "work_offset": e["fixture"] or "",
+            "rotary": rotary_text(e["rotary"]),
+            "plane": getattr(plane, "Label", "") if plane is not None else "",
+            "coolant": "" if getattr(base, "CoolantMode", "None") in ("None", "", None) else base.CoolantMode,
+            "spindle": spindle_text(tc) if tc is not None else "",
+            "feed": u.feed(st.feed_max),
+            "z_min": u.length(st.zmin),
+            "z_max": u.length(st.zmax),
+            "cutting_distance": u.length(st.cut),
+            "rapid_distance": u.length(st.rapid),
+            "cycle_time": duration(time) + (" *" if flag else ""),
+            "section": e["section"],
+        }
+        for f in config.section(settings, "operations")["fields"]:
+            if f["key"].startswith(config.PROP):
+                name = f["key"][len(config.PROP):]
+                v[f["key"]] = _quantity_text(getattr(base, name, None) if hasattr(base, name) else getattr(op, name, None), u)
+        ops.append(v)
+        if st.no_feed > 1e-9:
+            checks.append(
+                "%s cuts %s with a feed of 0: set the feeds of %s. Its time is left out."
+                % (op.Label, u.length(st.no_feed), getattr(tc, "Label", "its tool controller"))
+            )
+        if st.no_rapid_rate:
+            checks.append(
+                "%s: no rapid rate to time its rapids by: set the job's Rapid Speeds (Job > Setup > "
+                "Default Values) or the machine's axis speeds. Its time leaves the rapids out." % op.Label
+            )
+
+    # --- tools ---
+    if not settings.get("used_tools_only", True):
+        for tc in job.Tools.Group:
+            if _name(tc) not in [_name(t) for t in tools_order]:
+                tools_order.append(tc)
+    tools = []
+    for tc in tools_order:
+        entries = tool_ops.get(_name(tc), [])
+        st = trace.Stats()
+        for e in entries:
+            st.add(e["stats"])
+        number = getattr(tc, "ToolNumber", "")
+        angle_value = tool_value(tc, "TipAngle")
+        if angle_value is None:
+            angle_value = tool_value(tc, "CuttingEdgeAngle")
+        coolants = sorted({base_op(e["op"]).CoolantMode for e in entries if getattr(base_op(e["op"]), "CoolantMode", "None") not in ("None", "")})
+        flag = st.no_feed > 1e-9 or st.no_rapid_rate
+        v = {
+            "number": "T%s" % number,
+            "offsets": "H%s D%s" % (number, number),
+            "description": getattr(getattr(tc, "Tool", None), "Label", ""),
+            "type": str(tool_value(tc, "ShapeType") or ""),
+            "diameter": _quantity_text(tool_value(tc, "Diameter"), u),
+            "corner_radius": _quantity_text(tool_value(tc, "CornerRadius"), u),
+            "angle": _quantity_text(angle_value, u),
+            "flutes": _quantity_text(tool_value(tc, "Flutes"), u),
+            "flute_length": _quantity_text(tool_value(tc, "CuttingEdgeHeight"), u),
+            "length": _quantity_text(tool_value(tc, "Length"), u),
+            "shank": _quantity_text(tool_value(tc, "ShankDiameter"), u),
+            "material": str(tool_value(tc, "Material") or ""),
+            "spindle": spindle_text(tc),
+            "feed": u.feed(float(getattr(getattr(tc, "HorizFeed", None), "Value", 0.0) or 0.0)),
+            "plunge": u.feed(float(getattr(getattr(tc, "VertFeed", None), "Value", 0.0) or 0.0)),
+            "coolant": ", ".join(coolants),
+            "operations": ", ".join(e["op"].Label for e in entries),
+            "z_min": u.length(st.zmin),
+            "cutting_distance": u.length(st.cut),
+            "cycle_time": duration(st.time) + (" *" if flag else "") if entries else "",
+            "controller": tc.Label,
+            "picture": (pictures.get("tools") or {}).get(number, ""),
+        }
+        for f in config.section(settings, "tools")["fields"]:
+            if f["key"].startswith(config.PROP):
+                v[f["key"]] = _quantity_text(tool_value(tc, f["key"][len(config.PROP):]), u)
+        tools.append(v)
+    numbers = [getattr(tc, "ToolNumber", None) for tc in tools_order]
+    for dup in sorted({x for x in numbers if numbers.count(x) > 1}):
+        checks.append("Tool number T%s is given to more than one tool controller." % dup)
+
+    # --- work offsets, in the order the program selects them ---
+    workplan = []
+    for e in tr.operations:
+        key = (e["fixture"] or "", rotary_text(e["rotary"]))
+        row = next((r for r in workplan if r["_key"] == key), None)
+        base = base_op(e["op"])
+        plane = getattr(base, "Workplane", None)
+        if row is None:
+            row = {"_key": key, "offset": key[0], "rotary": key[1], "_planes": [], "_ops": []}
+            workplan.append(row)
+        if plane is not None and plane not in row["_planes"]:
+            row["_planes"].append(plane)
+        row["_ops"].append(e["op"].Label)
+    for row in workplan:
+        planes = row.pop("_planes")
+        row["plane"] = ", ".join(p.Label for p in planes)
+        row["origin"] = (
+            u.point(tuple(frame.inverse().multVec(planes[0].Placement.Base)))
+            if len(planes) == 1 and hasattr(planes[0], "Placement")
+            else ""
+        )
+        row["operations"] = ", ".join(row.pop("_ops"))
+        row.pop("_key")
+
+    # --- setup and totals ---
+    wcs = getattr(job, "WorkCoordinateSystem", None)
+    first = job.Fixtures[0] if getattr(job, "Fixtures", None) else "G54"
+    wcs_fixture = getattr(wcs, "Fixture", "") if wcs is not None else ""
+    setup = {
+        "wcs": "%s (%s)" % (wcs.Label, wcs_fixture or first) if wcs is not None else "The document's origin (%s)" % first,
+        "work_offsets": ", ".join(dict.fromkeys(r["offset"] for r in workplan if r["offset"])),
+        "picture": pictures.get("setup", ""),
+    }
+    stock = getattr(job, "Stock", None)
+    if stock is not None and hasattr(stock, "Shape") and not stock.Shape.isNull():
+        bb = _box_in(stock.Shape, frame)
+        setup["stock_size"] = u.size((bb.XLength, bb.YLength, bb.ZLength))
+        setup["stock_min"] = u.point((bb.XMin, bb.YMin, bb.ZMin))
+        setup["stock_max"] = u.point((bb.XMax, bb.YMax, bb.ZMax))
+    models = [m for m in getattr(getattr(job, "Model", None), "Group", []) if hasattr(m, "Shape") and not m.Shape.isNull()]
+    if models:
+        import Part
+
+        bb = _box_in(Part.makeCompound([m.Shape for m in models]), frame)
+        setup["part_size"] = u.size((bb.XLength, bb.YLength, bb.ZLength))
+    spindles = [float(getattr(tc, "SpindleSpeed", 0.0) or 0.0) for tc in tools_order]
+    changes = len([tc for tc in tools_order if tool_ops.get(_name(tc))])
+    total_time = total.time + changes * float(settings.get("tool_change_time", 0.0) or 0.0)
+    totals = {
+        "operations": str(n),
+        "tools": ", ".join("T%s" % getattr(tc, "ToolNumber", "") for tc in tools_order if tool_ops.get(_name(tc))),
+        "tool_changes": str(changes),
+        "z_max": u.length(total.zmax),
+        "z_min": u.length(total.zmin),
+        "feed_max": u.feed(total.feed_max),
+        "spindle_max": "%d rpm" % round(max(spindles)) if spindles and max(spindles) else "",
+        "cutting_distance": u.length(total.cut),
+        "rapid_distance": u.length(total.rapid),
+        "cycle_time": duration(total_time) + (" *" if total.no_feed > 1e-9 or total.no_rapid_rate else ""),
+    }
+
+    # --- the job ---
+    doc = job.Document
+    gcode = getattr(job, "LastPostProcessOutput", "") or ""
+    jobv = {
+        "program": program_number(job, machine),
+        "job": job.Label,
+        "description": getattr(job, "Description", "") or "",
+        "document": os.path.basename(doc.FileName) if doc.FileName else doc.Label,
+        "machine": getattr(job, "Machine", "") or "",
+        "post": tr.post,
+        "gcode_file": os.path.basename(gcode),
+        "units": "Inch (G20)" if inch else "Metric (G21)",
+        "date": datetime.datetime.now().strftime("%Y-%m-%d %H:%M"),
+    }
+    for f in settings["job_fields"]:
+        jobv[config.JOB_FIELD + f["key"]] = jv.get(f["key"], "")
+    if any("*" in o["cycle_time"] for o in ops):
+        checks.append("* A time marked so leaves out moves it could not time; see above.")
+
+    # --- the sections, as the settings show them ---
+    hide_empty = settings.get("hide_empty", True)
+    values = {"job": jobv, "setup": setup, "totals": totals}
+    rows = {"workplan": workplan, "tools": tools, "operations": ops}
+
+    def shown(sec):
+        return [f for f in sec.get("fields", []) if f["show"]]
+
+    sections = []
+    for sec in settings["sections"]:
+        if not sec["show"]:
+            continue
+        s = {"key": sec["key"], "title": sec["title"], "is_" + sec["key"]: True}
+        if sec["key"] in values:
+            fields = []
+            for f in shown(sec):
+                value = values[sec["key"]].get(f["key"], "")
+                if f["key"] == "picture":
+                    if value and settings["pictures"].get("setup", True):
+                        s["picture"] = value
+                    continue
+                if hide_empty and not value:
+                    continue
+                fields.append({"label": f["label"], "value": value})
+            s["fields"] = fields
+            s["has_content"] = bool(fields or s.get("picture"))
+        elif sec["key"] in rows:
+            cols = [f for f in shown(sec)]
+            if sec["key"] == "tools" and not settings["pictures"].get("tools", True):
+                cols = [c for c in cols if c["key"] != "picture"]
+            if hide_empty:
+                cols = [c for c in cols if any(r.get(c["key"]) for r in rows[sec["key"]])]
+            s["columns"] = [{"label": "" if c["key"] == "picture" else c["label"], "key": c["key"]} for c in cols]
+            s["rows"] = [
+                {
+                    "cells": [
+                        {"value": "" if c["key"] == "picture" else r.get(c["key"], ""), "image": r.get(c["key"], "") if c["key"] == "picture" else "", "key": c["key"]}
+                        for c in cols
+                    ]
+                }
+                for r in rows[sec["key"]]
+            ]
+            s["is_table"] = True
+            s["has_content"] = bool(s["rows"])
+        elif sec["key"] == "notes":
+            s["notes"] = [
+                {"label": "" if f["label"] == sec["title"] else f["label"], "text": jv.get(f["key"], "")}
+                for f in settings["job_fields"]
+                if f.get("kind") == "text" and jv.get(f["key"], "").strip()
+            ]
+            s["has_content"] = bool(s["notes"])
+        elif sec["key"] == "checks":
+            s["items"] = [{"text": c} for c in checks]
+            s["has_content"] = bool(checks)
+        elif sec["key"] == "signoff":
+            s["boxes"] = [{"label": label} for label in settings["signoff"] if label.strip()]
+            s["has_content"] = bool(s["boxes"])
+        if s.get("has_content"):
+            sections.append(s)
+
+    from . import VERSION
+
+    return {
+        "title": settings.get("title", "Setup Sheet"),
+        "shop": dict(settings["shop"], logo=pictures.get("logo", "")),
+        "program": jobv["program"],
+        "job": jobv,
+        "setup": setup,
+        "totals": totals,
+        "work_offsets": workplan,
+        "tools": tools,
+        "operations": ops,
+        "notes": [{"label": f["label"], "text": jv.get(f["key"], "")} for f in settings["job_fields"] if f.get("kind") == "text"],
+        "checks": [{"text": c} for c in checks],
+        "signoff": [{"label": label} for label in settings["signoff"]],
+        "sections": sections,
+        "units": u.name,
+        "generator": "Shop Floor Setup Sheet %s" % VERSION,
+        "generated": jobv["date"],
+    }

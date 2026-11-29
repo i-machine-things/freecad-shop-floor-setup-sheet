@@ -1,0 +1,384 @@
+# SPDX-License-Identifier: LGPL-2.1-or-later
+"""What the job's program does, from FreeCAD's own post-processor.
+
+The job is posted as the Post command posts it (for a job with a machine, the machine's post),
+and its items are read just before the post drops repeated words: each operation's moves in the
+coordinates the program is written in (in mm and mm/s, as FreeCAD keeps them), the work offset
+it is cut under, where the rotaries are, the tool. So the sheet tells what the program does,
+with whatever add-ons change the posting (CAM WCS's frames and index lines, say).
+"""
+
+import math
+import re
+
+RAPID = ("G0", "G00")
+LINE = ("G1", "G01")
+ARC_CW = ("G2", "G02")
+ARC_CCW = ("G3", "G03")
+CYCLES = ("G73", "G81", "G82", "G83", "G84", "G85", "G86", "G89")
+FEED_OUT = ("G84", "G85", "G89")  # cycles that feed back out of the hole
+FIXTURE = re.compile(r"^G5[4-9](\.\d)?$|^G54\.1$")
+ROTARY = ("A", "B", "C")
+
+
+class Trace:
+    """The program, item by item."""
+
+    def __init__(self):
+        self.units = None  # "G20" or "G21" as the program writes, None if not known
+        self.operations = []  # dicts, in program order (see Walker.operation)
+        self.sections = []  # the program files (FreeCAD's output sections)
+        self.note = ""  # why the program could not be read, if it could not
+        self.posted = False  # read from the post-processor (False: from the document only)
+        self.post = ""
+
+
+def fixture_word(command):
+    """G55, or G54.1 P3."""
+    name = command.Name.upper()
+    p = command.Parameters.get("P")
+    return "%s P%d" % (name, int(p)) if p is not None and name == "G54.1" else name
+
+
+# --- the moves of one operation ------------------------------------------------------------
+
+
+def _arc_length(start, end, params, clockwise):
+    cx, cy = start[0] + params.get("I", 0.0), start[1] + params.get("J", 0.0)
+    r = math.hypot(start[0] - cx, start[1] - cy)
+    a0 = math.atan2(start[1] - cy, start[0] - cx)
+    a1 = math.atan2(end[1] - cy, end[0] - cx)
+    sweep = (a0 - a1) if clockwise else (a1 - a0)
+    sweep %= 2 * math.pi
+    if sweep < 1e-9:
+        sweep = 2 * math.pi  # a full circle
+    return math.hypot(r * sweep, end[2] - start[2])
+
+
+class Stats:
+    """Distances in mm, times in s, feeds in mm/s, as FreeCAD keeps them."""
+
+    def __init__(self):
+        self.cut = 0.0
+        self.rapid = 0.0
+        self.cut_time = 0.0
+        self.rapid_time = 0.0
+        self.dwell = 0.0
+        self.feed_max = 0.0
+        self.zmin = None
+        self.zmax = None
+        self.no_feed = 0.0  # distance cut with no feed rate (feed 0): time unknown
+        self.no_rapid_rate = False  # rapids with no rate to time them by
+
+    def add(self, other):
+        self.cut += other.cut
+        self.rapid += other.rapid
+        self.cut_time += other.cut_time
+        self.rapid_time += other.rapid_time
+        self.dwell += other.dwell
+        self.feed_max = max(self.feed_max, other.feed_max)
+        for z in (other.zmin, other.zmax):
+            self._z(z)
+        self.no_feed += other.no_feed
+        self.no_rapid_rate = self.no_rapid_rate or other.no_rapid_rate
+
+    def _z(self, z):
+        if z is None:
+            return
+        self.zmin = z if self.zmin is None else min(self.zmin, z)
+        self.zmax = z if self.zmax is None else max(self.zmax, z)
+
+    @property
+    def time(self):
+        return self.cut_time + self.rapid_time + self.dwell
+
+
+def _dist(a, b, axes="XYZ"):
+    """Distance between a and b over the axes both know."""
+    s = 0.0
+    for i, axis in enumerate("XYZ"):
+        if axis in axes and a[i] is not None and b[i] is not None:
+            s += (b[i] - a[i]) ** 2
+    return math.sqrt(s)
+
+
+def _rapid_time(a, b, rates):
+    """Each axis at its own rapid rate (mm/s), together: the slowest decides. None: no rate."""
+    t = 0.0
+    for i, axis in enumerate("XYZ"):
+        if a[i] is None or b[i] is None or abs(b[i] - a[i]) < 1e-12:
+            continue
+        rate = rates.get(axis) if rates else None
+        if not rate:
+            return None
+        t = max(t, abs(b[i] - a[i]) / rate)
+    return t
+
+
+def path_stats(commands, rates=None, start=(None, None, None)):
+    """(Stats, end position) of commands: (name, params) pairs or Path commands, moves in mm
+    with feeds in mm/s. rates: {"X": mm/s, "Y": ..., "Z": ...} for the rapids."""
+    st = Stats()
+    pos = list(start)
+    feed = 0.0
+    motion = None  # the modal motion: a move name with no name repeats it
+    cycle_z0 = None  # the height a canned cycle started from (G98 returns there)
+    retract = "G98"
+    for c in commands:
+        name, params = (c.Name, c.Parameters) if hasattr(c, "Name") else c
+        name = name.upper()
+        if name.startswith("(") or name.startswith(";"):
+            continue
+        if name in ("G98", "G99"):
+            retract = name
+            continue
+        if name == "G80":
+            motion, cycle_z0 = None, None
+            continue
+        if name in ("G4", "G04"):
+            st.dwell += float(params.get("P", 0.0))
+            continue
+        if "F" in params and params["F"] is not None:
+            f = float(params["F"])
+            if name not in RAPID:
+                feed = f
+        if name == "" and any(k in params for k in "XYZ"):
+            name = motion or ""
+        if name in RAPID + LINE + ARC_CW + ARC_CCW:
+            motion = name
+        elif name in CYCLES:
+            if motion not in CYCLES:
+                cycle_z0 = pos[2]
+            motion = name
+        else:
+            continue
+        if name in CYCLES:
+            _cycle(st, pos, params, name, feed, rates, retract, cycle_z0)
+            continue
+        end = [float(params[k]) if k in params else pos[i] for i, k in enumerate("XYZ")]
+        if name in RAPID:
+            d = _dist(pos, end)
+            st.rapid += d
+            t = _rapid_time(pos, end, rates)
+            if t is None and d > 1e-9:
+                st.no_rapid_rate = True
+            else:
+                st.rapid_time += t or 0.0
+        else:
+            if name in LINE:
+                d = _dist(pos, end)
+            elif None in pos[:2]:
+                d = _dist(pos, end)
+            else:
+                start3 = (pos[0], pos[1], pos[2] if pos[2] is not None else end[2])
+                d = _arc_length(start3, end, params, name in ARC_CW)
+            st.cut += d
+            if feed > 0:
+                st.cut_time += d / feed
+                st.feed_max = max(st.feed_max, feed)
+            elif d > 1e-9:
+                st.no_feed += d
+        pos = end
+        st._z(pos[2])
+    return st, tuple(pos)
+
+
+def _cycle(st, pos, params, name, feed, rates, retract, z0):
+    """A canned cycle at one hole: over to it, down to R, feed to Z, back up."""
+    x = float(params.get("X", pos[0])) if params.get("X", pos[0]) is not None else None
+    y = float(params.get("Y", pos[1])) if params.get("Y", pos[1]) is not None else None
+    r = float(params["R"]) if "R" in params else pos[2]
+    z = float(params["Z"]) if "Z" in params else None
+    over = [x, y, pos[2]]
+    d = _dist(pos, over)
+    st.rapid += d
+    t = _rapid_time(pos, over, rates)
+    st.rapid_time += t or 0.0
+    st.no_rapid_rate = st.no_rapid_rate or (t is None and d > 1e-9)
+    top = pos[2]
+    if r is not None and top is not None and top > r:
+        down = [x, y, r]
+        st.rapid += top - r
+        t = _rapid_time(over, down, rates)
+        st.rapid_time += t or 0.0
+        st.no_rapid_rate = st.no_rapid_rate or t is None
+    if r is not None and z is not None:
+        depth = abs(r - z)
+        out = depth if name in FEED_OUT else 0.0
+        st.cut += depth + out
+        if feed > 0:
+            st.cut_time += (depth + out) / feed
+            st.feed_max = max(st.feed_max, feed)
+        else:
+            st.no_feed += depth + out
+        if name not in FEED_OUT:
+            st.rapid += depth
+            t = _rapid_time([x, y, z], [x, y, r], rates)
+            st.rapid_time += t or 0.0
+        st._z(z)
+        st._z(r)
+    if name in ("G82", "G89"):
+        st.dwell += float(params.get("P", 0.0))
+    back = z0 if retract == "G98" and z0 is not None else r
+    if back is not None and r is not None and back > r:
+        st.rapid += back - r
+        t = _rapid_time([x, y, r], [x, y, back], rates)
+        st.rapid_time += t or 0.0
+    pos[0], pos[1], pos[2] = x, y, back if back is not None else pos[2]
+    st._z(pos[2])
+
+
+# --- the program, from the post-processor ---------------------------------------------------
+
+
+def _words(text):
+    """(fixture word or None, {rotary letter: angle}) named in a block of G-code text."""
+    fixture, rotary = None, {}
+    for line in text.splitlines():
+        line = re.sub(r"\(.*?\)|;.*$", "", line).upper()
+        for g in re.findall(r"G\s*(5[4-9](?:\.\d)?)", line):
+            fixture = "G" + g
+        for letter, value in re.findall(r"\b([ABC])\s*([-+]?\d*\.?\d+)", line):
+            rotary[letter] = float(value)
+    return fixture, rotary
+
+
+def _snapshot(postables):
+    items = []
+    for section, sublist in postables:
+        for item in sublist:
+            commands = list(item.path.Commands) if getattr(item, "path", None) else []
+            items.append(
+                {
+                    "section": section,
+                    "type": item.item_type,
+                    "label": item.label,
+                    "source": item.source,
+                    "data": dict(item.data),
+                    "commands": commands,
+                    "text": item.data.get("str", "") if item.item_type == "str" else "",
+                }
+            )
+    return items
+
+
+def post_items(job):
+    """(items, post name, note): the job's program as the post-processor sees it just before it
+    drops repeated words. items is None (with a note saying why) when it cannot be posted."""
+    import Path.Post.Processor as Processor
+
+    machine = None
+    if getattr(job, "Machine", ""):
+        from Machine.models.machine import MachineFactory
+
+        try:
+            machine = MachineFactory.get_machine(job.Machine)
+        except Exception as e:
+            return None, "", "its machine %r could not be loaded (%s)" % (job.Machine, e)
+        name = machine.postprocessor_file_name
+        if not name:
+            return None, "", "its machine %r names no post-processor" % job.Machine
+    else:
+        name = getattr(job, "PostProcessor", "") or ""
+        if not name:
+            return None, "", "the job has no machine and no post-processor"
+    try:
+        p = Processor.PostProcessorFactory.get_post_processor(job, name)
+    except Exception as e:
+        return None, name, "its post-processor %r could not be loaded (%s)" % (name, e)
+    if p is None:
+        return None, name, "its post-processor %r could not be loaded" % name
+    snap = []
+    if machine is not None:
+        p._dialog_handled = True  # as the Post dialog runs it: no questions
+        original = p._optimize_duplicates_doubles
+
+        def capture(postables):
+            snap.extend(_snapshot(postables))
+            return original(postables)
+
+        p._optimize_duplicates_doubles = capture
+        try:
+            p.export2()
+        except Exception as e:
+            if not snap:
+                return None, name, "posting it failed: %s" % e
+    else:
+        try:
+            snap.extend(_snapshot(p._buildPostList()))
+        except Exception as e:
+            return None, name, "posting it failed: %s" % e
+    return snap, name, ""
+
+
+def rapid_rates(tc, machine=None):
+    """{"X", "Y", "Z": mm/s}: the tool controller's rapid rates, or else the machine's axis
+    speeds; {} when neither is set."""
+    rates = {}
+    h = float(getattr(getattr(tc, "HorizRapid", None), "Value", 0.0) or 0.0)
+    v = float(getattr(getattr(tc, "VertRapid", None), "Value", 0.0) or 0.0)
+    if h > 0:
+        rates["X"] = rates["Y"] = h
+    if v > 0:
+        rates["Z"] = v
+    if machine is not None:
+        for axis in "XYZ":
+            speed = getattr(getattr(machine, "linear_axes", {}).get(axis), "max_velocity", None)
+            if axis not in rates and speed:
+                rates[axis] = float(speed) / 60.0  # the machine keeps mm/min
+    return rates
+
+
+def walk(items, machine=None, base_op=None):
+    """Trace of items (from post_items): each operation with the tool, work offset and rotary
+    position it runs under, and the Stats of its moves."""
+    tr = Trace()
+    tr.posted = True
+    tool = None
+    fixture = None
+    rotary = {}
+    pos = (None, None, None)
+    sections = []
+    for it in items:
+        if it["section"] not in sections:
+            sections.append(it["section"])
+        kind = it["type"]
+        if kind == "tool_controller":
+            tool = it["source"]
+            pos = (None, None, None)
+        if it["text"]:
+            f, r = _words(it["text"])
+            fixture = f or fixture
+            rotary.update(r)
+            if f or r:
+                pos = (None, None, None)
+        if kind != "operation":
+            for c in it["commands"]:
+                name = c.Name.upper()
+                if name in ("G20", "G21"):
+                    tr.units = name
+                if FIXTURE.match(name):
+                    fixture = fixture_word(c)
+                    pos = (None, None, None)
+                moved = {k: float(v) for k, v in c.Parameters.items() if k in ROTARY}
+                if moved:
+                    rotary.update(moved)
+                    pos = (None, None, None)
+            continue
+        op = it["source"]
+        tc = it["data"].get("tool_controller")
+        tc = getattr(tc, "source", tc)  # the post's tool controller item, or the object
+        tc = tc or getattr(base_op(op) if base_op else op, "ToolController", None) or tool
+        st, pos = path_stats(it["commands"], rapid_rates(tc, machine), pos)
+        tr.operations.append(
+            {
+                "op": op,
+                "section": it["section"],
+                "tool": tc,
+                "fixture": fixture,
+                "rotary": dict(rotary),
+                "stats": st,
+            }
+        )
+    tr.sections = sections
+    return tr

@@ -1,0 +1,79 @@
+<!DOCTYPE html>
+{{! Shop Floor Setup Sheet: the built-in template. Copy it from the add-on's settings
+    (Template > Save a copy) to change the layout; the README lists every name it can use. }}
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>{{title}} {{program}}</title>
+<style>
+  @page { size: auto; margin: 12mm; }
+  :root { --ink: #1d1f21; --muted: #5b6168; --rule: #b9bec4; --band: #2f3438; --shade: #eef0f2; --warn: #b35c00; }
+  * { box-sizing: border-box; }
+  body { margin: 0; padding: 16px; color: var(--ink); background: #fff;
+         font: 10.5pt/1.35 "DejaVu Sans", "Segoe UI", Arial, Helvetica, sans-serif; }
+  .sheet { max-width: 1100px; margin: 0 auto; }
+  header { display: flex; align-items: center; gap: 16px; border-bottom: 3px solid var(--band); padding-bottom: 8px; }
+  header .shop { display: flex; align-items: center; gap: 10px; min-width: 0; flex: 1; }
+  header .shop img { max-height: 56px; max-width: 180px; }
+  header .shop .name { font-size: 13pt; font-weight: 700; }
+  header .title { flex: 1; text-align: center; }
+  header .title .what { font-size: 10pt; letter-spacing: .12em; text-transform: uppercase; color: var(--muted); }
+  header .title .program { font-size: 20pt; font-weight: 700; line-height: 1.1; }
+  header .when { flex: 1; text-align: right; color: var(--muted); font-size: 9.5pt; }
+  section { margin-top: 14px; break-inside: avoid-page; }
+  section.table { break-inside: auto; }
+  h2 { margin: 0 0 6px; padding: 3px 8px; font-size: 10.5pt; letter-spacing: .06em; text-transform: uppercase;
+       color: #fff; background: var(--band); }
+  .grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(230px, 1fr)); gap: 0 18px; }
+  .grid .field { display: flex; gap: 8px; padding: 3px 2px; border-bottom: 1px solid var(--shade); }
+  .grid .label { color: var(--muted); min-width: 9em; }
+  .grid .value { font-weight: 600; overflow-wrap: anywhere; }
+  .with-picture { display: flex; gap: 16px; align-items: flex-start; }
+  .with-picture .grid { flex: 1; }
+  .with-picture img { width: 46%; max-width: 480px; border: 1px solid var(--rule); }
+  table { width: 100%; border-collapse: collapse; font-size: 9.5pt; }
+  thead { display: table-header-group; }
+  th, td { border: 1px solid var(--rule); padding: 3px 5px; text-align: left; vertical-align: top; }
+  th { background: var(--shade); font-weight: 700; white-space: nowrap; }
+  tbody tr:nth-child(even) td { background: #f8f9fa; }
+  tr { break-inside: avoid; }
+  td img { max-width: 64px; max-height: 64px; display: block; }
+  .notes .note { margin-bottom: 8px; }
+  .notes .label { font-weight: 700; }
+  .notes .text { white-space: pre-wrap; border-left: 3px solid var(--rule); padding: 2px 8px; }
+  .checks ul { margin: 0; padding-left: 0; list-style: none; }
+  .checks li { border-left: 4px solid var(--warn); padding: 3px 8px; margin-bottom: 4px; background: #fff6ec; }
+  .signoff .boxes { display: grid; grid-template-columns: repeat(auto-fit, minmax(220px, 1fr)); gap: 10px; }
+  .signoff .box { border: 1px solid var(--ink); padding: 6px 8px 8px; min-height: 70px; }
+  .signoff .box .label { font-weight: 700; font-size: 9.5pt; }
+  .signoff .line { display: flex; gap: 6px; margin-top: 14px; font-size: 9pt; color: var(--muted); }
+  .signoff .line span { flex: 1; border-bottom: 1px solid var(--ink); }
+  footer { margin-top: 18px; padding-top: 6px; border-top: 1px solid var(--rule); display: flex; justify-content: space-between;
+           color: var(--muted); font-size: 8.5pt; }
+  @media print { body { padding: 0; } }
+</style>
+</head>
+<body>
+<div class="sheet">
+<header>
+  <div class="shop">{{#shop.logo}}<img src="{{{shop.logo}}}" alt="">{{/shop.logo}}{{#shop.name}}<div class="name">{{shop.name}}</div>{{/shop.name}}</div>
+  <div class="title"><div class="what">{{title}}</div><div class="program">{{program}}</div></div>
+  <div class="when">{{job.job}}<br>{{generated}}</div>
+</header>
+
+{{#sections}}
+{{#is_job}}<section class="job"><h2>{{title}}</h2><div class="grid">{{#fields}}<div class="field"><span class="label">{{label}}</span><span class="value">{{value}}</span></div>{{/fields}}</div></section>{{/is_job}}
+{{#is_setup}}<section class="setup"><h2>{{title}}</h2><div class="with-picture"><div class="grid">{{#fields}}<div class="field"><span class="label">{{label}}</span><span class="value">{{value}}</span></div>{{/fields}}</div>{{#picture}}<img src="{{{picture}}}" alt="The setup">{{/picture}}</div></section>{{/is_setup}}
+{{#is_totals}}<section class="totals"><h2>{{title}}</h2><div class="grid">{{#fields}}<div class="field"><span class="label">{{label}}</span><span class="value">{{value}}</span></div>{{/fields}}</div></section>{{/is_totals}}
+{{#is_table}}<section class="table {{key}}"><h2>{{title}}</h2>
+<table><thead><tr>{{#columns}}<th>{{label}}</th>{{/columns}}</tr></thead>
+<tbody>{{#rows}}<tr>{{#cells}}<td>{{#image}}<img src="{{{image}}}" alt="">{{/image}}{{^image}}{{value}}{{/image}}</td>{{/cells}}</tr>{{/rows}}</tbody></table></section>{{/is_table}}
+{{#is_notes}}<section class="notes"><h2>{{title}}</h2>{{#notes}}<div class="note"><div class="label">{{label}}</div><div class="text">{{text}}</div></div>{{/notes}}</section>{{/is_notes}}
+{{#is_checks}}<section class="checks"><h2>{{title}}</h2><ul>{{#items}}<li>{{text}}</li>{{/items}}</ul></section>{{/is_checks}}
+{{#is_signoff}}<section class="signoff"><h2>{{title}}</h2><div class="boxes">{{#boxes}}<div class="box"><div class="label">{{label}}</div><div class="line">Name <span></span></div><div class="line">Date <span></span></div></div>{{/boxes}}</div></section>{{/is_signoff}}
+{{/sections}}
+
+<footer><span>{{shop.footer}}</span><span>{{generator}} · {{generated}}</span></footer>
+</div>
+</body>
+</html>
