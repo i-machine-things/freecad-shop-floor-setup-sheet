@@ -149,7 +149,19 @@ def defaults():
         "decimals": {"inch": 4, "mm": 3},
         "trim_zeros": True,
         "hide_empty": True,
-        "pictures": {"setup": True, "tools": True, "width": 900, "height": 600},
+        # sizes as shown on the sheet, in px; locked: the width and height keep their ratio
+        # in the settings, and a tool picture its own proportions in its box (unlocked: it is
+        # stretched to the box)
+        "pictures": {
+            "setup": True,
+            "width": 480,
+            "height": 320,
+            "lock": True,
+            "tools": True,
+            "tool_width": 64,
+            "tool_height": 64,
+            "tool_lock": True,
+        },
         "used_tools_only": True,
         "tool_change_time": 0.0,
         "sections": sections,

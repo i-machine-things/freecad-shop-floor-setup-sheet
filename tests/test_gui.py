@@ -3,6 +3,7 @@
 settings dialog, in FreeCAD 26.3. Run with tests/run_gui_test.sh."""
 
 import os
+import re
 import sys
 import time
 import traceback
@@ -133,6 +134,29 @@ def main():
     settle(10)
     shot(sd.dialog, "settings-sheet.png")
     sd.shop.setText("i-machine-things")
+    size = sd.setup_size
+    size.set(480, 320, True)
+    size.width.setValue(600)
+    linked = size.height.value() == 400
+    size.height.setValue(250)
+    linked = linked and size.width.value() == 375
+    size.lock.setChecked(False)
+    size.width.setValue(700)
+    check(
+        "Lock aspect ratio: the setup picture's height follows its width (480×320 to 600 wide: 400), and the "
+        "width its height; unlocked, they are set apart",
+        linked and size.height.value() == 250,
+        "%d × %d" % (size.width.value(), size.height.value()),
+    )
+    size.set(600, 400, True)
+    tool = sd.tool_size
+    tool.set(64, 64, True)
+    tool.height.setValue(100)
+    ok = tool.width.value() == 100
+    tool.lock.setChecked(False)
+    tool.width.setValue(40)
+    tool.height.setValue(80)
+    check("and the same for the tool pictures", ok and (tool.width.value(), tool.height.value()) == (40, 80))
     sd.tabs.setCurrentIndex(1)
     keys = [s["key"] for s in sd.settings["sections"]]
     sd.sections.setCurrentRow(keys.index("operations"))
@@ -158,6 +182,12 @@ def main():
     s = config.load()
     ops_fields = {f["key"]: f for f in config.section(s, "operations")["fields"]}
     check(
+        "OK saves the picture sizes and locks",
+        (s["pictures"]["width"], s["pictures"]["height"], s["pictures"]["lock"], s["pictures"]["tool_width"], s["pictures"]["tool_height"], s["pictures"]["tool_lock"])
+        == (600, 400, True, 40, 80, False),
+        s["pictures"],
+    )
+    check(
         "OK saves the settings: the shop name, the unticked and renamed fields, the property, the job field, the template",
         s["shop"]["name"] == "i-machine-things" and not ops_fields["type"]["show"] and ops_fields["name"]["label"] == "Op name"
         and "prop:StepDown" in ops_fields and any(f["label"] == "Heat lot" for f in s["job_fields"]) and s["template"] == copy,
@@ -174,6 +204,18 @@ def main():
     dlg.dialog.reject()
     text2 = open(path2, encoding="utf-8").read()
     table = text2.split('class="table operations"')[1].split("</table>")[0]
+    import base64
+
+    setup = text2.split('class="setup"')[1].split("</section>")[0]
+    img = QtGui.QImage.fromData(base64.b64decode(setup.split("base64,")[1].split('"')[0]))
+    check(
+        "the setup picture is made at twice the size it is shown at (600 × 400 shown: 1200 × 800), shown 600 wide",
+        (img.width(), img.height()) == (1200, 800) and "width:600px;" in setup,
+        "%d × %d" % (img.width(), img.height()),
+    )
+    tools_table = text2.split('class="table tools"')[1].split("</table>")[0]
+    styles = re.findall(r'<img src="data:[^"]*" style="([^"]*)"', tools_table)
+    check("both tools' pictures at 40 × 80, stretched (unlocked)", styles == ["width:40px;height:80px;object-fit:fill"] * 2, styles)
     check(
         "the next sheet follows the settings: shop name, renamed and added columns, no Type, the new job field",
         "i-machine-things" in text2 and "<th>Op name</th>" in table and "<th>Step down</th>" in table and "<th>Type</th>" not in table and "H-4471" in text2,

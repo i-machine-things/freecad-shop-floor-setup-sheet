@@ -165,7 +165,8 @@ def make(job, settings, values, path, open_after=True, pictures=True):
     found = {}
     if pictures:
         if settings["pictures"].get("setup", True):
-            found["setup"] = pics.setup_picture(job, settings["pictures"].get("width", 900), settings["pictures"].get("height", 600))
+            # made at twice the size it is shown at, to print sharp
+            found["setup"] = pics.setup_picture(job, 2 * int(settings["pictures"].get("width", 480)), 2 * int(settings["pictures"].get("height", 320)))
         if settings["pictures"].get("tools", True):
             found["tools"] = pics.tool_pictures(job)
     text, _ = sheet.make(job, settings, values, found)

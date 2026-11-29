@@ -57,8 +57,13 @@ otherwise.
 ![The settings](docs/images/settings.png)
 
 - **Sheet**: the title, your shop's name, logo and footer; units and decimal places; whether
-  empty fields and columns are left out; the pictures and their size; whether to list only the
-  tools the program uses; a tool change time to add to the cycle time.
+  empty fields and columns are left out; whether to list only the tools the program uses; a tool
+  change time to add to the cycle time; and the pictures:
+  - **Setup picture** and **Tool pictures**: shown or not, and their width and height on the
+    sheet. The setup picture is made at twice that size, so it prints sharp.
+  - **Lock aspect ratio**: while it is ticked, changing the width changes the height with it,
+    and the other way round. A tool picture then keeps its own proportions inside its box;
+    unticked, it is stretched to the box.
 - **Sections**: tick the sections to show, put them in order with Up and Down, double-click
   to rename. For each section, the same for its fields. In Tools and Operations, **Add
   property…** puts any property of the operation (StepDown, StepOver, Comment…) or of the tool
@@ -94,15 +99,16 @@ The names:
 |---|---|
 | `title`, `program`, `generated`, `generator`, `units` | the sheet's title, the program number, the date it was made, the add-on and its version, `inch` or `mm` |
 | `shop.name`, `shop.logo`, `shop.footer` | from the settings (the logo as a picture) |
+| `pictures.setup_width`, `pictures.setup_height`, `pictures.tool_width`, `pictures.tool_height`, `pictures.tool_lock`, `pictures.setup_style`, `pictures.tool_style` | the pictures' sizes from the settings, in px, and as a `style` for an `img` |
 | `job.program`, `job.job`, `job.description`, `job.document`, `job.machine`, `job.post`, `job.gcode_file`, `job.units`, `job.date` | the job |
 | `job.jf:<key>` | a job field of your own: `job.jf:part_number`, `job.jf:revision`… (the key is the label in lower case, with `_` for spaces) |
 | `setup.wcs`, `setup.work_offsets`, `setup.stock_size`, `setup.stock_min`, `setup.stock_max`, `setup.part_size`, `setup.picture` | the setup |
 | `totals.operations`, `totals.tools`, `totals.tool_changes`, `totals.z_max`, `totals.z_min`, `totals.feed_max`, `totals.spindle_max`, `totals.cutting_distance`, `totals.rapid_distance`, `totals.cycle_time` | the totals |
 | `work_offsets` (list): `offset`, `rotary`, `plane`, `origin`, `operations` | each work offset and rotary position |
-| `tools` (list): `number`, `offsets`, `description`, `type`, `diameter`, `corner_radius`, `angle`, `flutes`, `flute_length`, `length`, `shank`, `material`, `spindle`, `feed`, `plunge`, `coolant`, `operations`, `z_min`, `cutting_distance`, `cycle_time`, `controller`, `picture`, and `prop:<Name>` for an added property | each tool |
+| `tools` (list): `number`, `offsets`, `description`, `type`, `diameter`, `corner_radius`, `angle`, `flutes`, `flute_length`, `length`, `shank`, `material`, `spindle`, `feed`, `plunge`, `coolant`, `operations`, `z_min`, `cutting_distance`, `cycle_time`, `controller`, `picture`, `picture_style`, and `prop:<Name>` for an added property | each tool |
 | `operations` (list): `number`, `name`, `type`, `comment`, `tool`, `tool_number`, `work_offset`, `rotary`, `plane`, `coolant`, `spindle`, `feed`, `z_min`, `z_max`, `cutting_distance`, `rapid_distance`, `cycle_time`, `section`, and `prop:<Name>` | each operation |
 | `notes` (list): `label`, `text`; `checks` (list): `text`; `signoff` (list): `label` | |
-| `sections` (list) | the sections as the settings show them, in their order: `key`, `title`, `is_<key>` (`is_job`, `is_tools`…), and for a list of fields `fields` (`label`, `value`) and `picture`; for a table `is_table`, `columns` (`label`, `key`) and `rows` (`cells`: `value`, `image`, `key`); `notes`, `items` (the checks) or `boxes` (the sign-off) |
+| `sections` (list) | the sections as the settings show them, in their order: `key`, `title`, `is_<key>` (`is_job`, `is_tools`…), and for a list of fields `fields` (`label`, `value`), `picture` and `picture_style`; for a table `is_table`, `columns` (`label`, `key`) and `rows` (`cells`: `value`, `image`, `image_style`, `key`); `notes`, `items` (the checks) or `boxes` (the sign-off) |
 
 The built-in template draws `sections`, so the Sections tab decides what it shows; a template of
 your own can do the same, or use any value by its name. A template whose blocks do not pair up is

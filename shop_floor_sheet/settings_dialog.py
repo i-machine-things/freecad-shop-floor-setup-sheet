@@ -15,6 +15,45 @@ CHECKED = QtCore.Qt.Checked
 UNCHECKED = QtCore.Qt.Unchecked
 
 
+class LinkedSize:
+    """A width and a height spin box, and a Lock aspect ratio check box: while it is ticked,
+    changing one changes the other, at the ratio they had when it was ticked."""
+
+    def __init__(self, width, height, lock):
+        self.width, self.height, self.lock = width, height, lock
+        self.ratio = 1.0
+        self._busy = False
+        width.valueChanged.connect(self._width_changed)
+        height.valueChanged.connect(self._height_changed)
+        lock.toggled.connect(self._locked)
+
+    def set(self, width, height, locked):
+        self._busy = True
+        self.width.setValue(width)
+        self.height.setValue(height)
+        self._busy = False
+        self.lock.setChecked(locked)
+        self.ratio = self.height.value() / max(1, self.width.value())
+
+    def _locked(self, on):
+        if on:
+            self.ratio = self.height.value() / max(1, self.width.value())
+
+    def _width_changed(self, value):
+        if self._busy or not self.lock.isChecked():
+            return
+        self._busy = True
+        self.height.setValue(round(value * self.ratio))
+        self._busy = False
+
+    def _height_changed(self, value):
+        if self._busy or not self.lock.isChecked():
+            return
+        self._busy = True
+        self.width.setValue(round(value / self.ratio) if self.ratio else value)
+        self._busy = False
+
+
 def _move(widget, rows, delta):
     """Move the current row of a list/tree widget by delta in rows (a list kept in step)."""
     i = widget.currentRow() if hasattr(widget, "currentRow") else widget.indexOfTopLevelItem(widget.currentItem())
@@ -104,19 +143,13 @@ class SettingsDialog:
         f.addRow("", self.hide_empty)
         self.used_only = QtGui.QCheckBox("List only the tools the program uses")
         f.addRow("Tools", self.used_only)
-        pic = QtGui.QHBoxLayout()
-        self.pic_setup = QtGui.QCheckBox("Setup")
-        self.pic_setup.setObjectName("sfssPicSetup")
-        self.pic_tools = QtGui.QCheckBox("Tools")
-        self.pic_w = QtGui.QSpinBox()
-        self.pic_h = QtGui.QSpinBox()
-        for s in (self.pic_w, self.pic_h):
-            s.setRange(200, 4000)
-            s.setSuffix(" px")
-        for x in (self.pic_setup, self.pic_tools, QtGui.QLabel("Size"), self.pic_w, QtGui.QLabel("×"), self.pic_h):
-            pic.addWidget(x)
-        pic.addStretch(1)
-        f.addRow("Pictures", pic)
+        self.pic_setup, self.setup_size = self._picture_row(f, "Setup picture", "sfssPicSetup", 100, 4000)
+        self.pic_setup.setToolTip("The part on its stock, with the job's work planes. Made at twice this size, to print sharp.")
+        self.pic_tools, self.tool_size = self._picture_row(f, "Tool pictures", "sfssPicTools", 16, 1000)
+        self.tool_size.lock.setToolTip(
+            "Ticked: the width and height change together, and each tool's picture keeps its own\n"
+            "proportions in this box. Unticked: the picture is stretched to the box."
+        )
         self.tc_time = QtGui.QDoubleSpinBox()
         self.tc_time.setRange(0, 3600)
         self.tc_time.setDecimals(1)
@@ -124,6 +157,23 @@ class SettingsDialog:
         self.tc_time.setToolTip("Added to the estimated cycle time for each tool change.")
         f.addRow("Tool change time", self.tc_time)
         self.tabs.addTab(w, "Sheet")
+
+    def _picture_row(self, form, label, name, low, high):
+        row = QtGui.QHBoxLayout()
+        show = QtGui.QCheckBox("Show")
+        show.setObjectName(name)
+        width, height = QtGui.QSpinBox(), QtGui.QSpinBox()
+        for s, which in ((width, "W"), (height, "H")):
+            s.setRange(low, high)
+            s.setSuffix(" px")
+            s.setObjectName(name + which)
+        lock = QtGui.QCheckBox("Lock aspect ratio")
+        lock.setObjectName(name + "Lock")
+        for x in (show, QtGui.QLabel("Width"), width, QtGui.QLabel("Height"), height, lock):
+            row.addWidget(x)
+        row.addStretch(1)
+        form.addRow(label, row)
+        return show, LinkedSize(width, height, lock)
 
     def _sections_tab(self):
         w = QtGui.QWidget()
@@ -287,10 +337,11 @@ class SettingsDialog:
         self.trim.setChecked(bool(s.get("trim_zeros", True)))
         self.hide_empty.setChecked(bool(s.get("hide_empty", True)))
         self.used_only.setChecked(bool(s.get("used_tools_only", True)))
-        self.pic_setup.setChecked(bool(s["pictures"].get("setup", True)))
-        self.pic_tools.setChecked(bool(s["pictures"].get("tools", True)))
-        self.pic_w.setValue(int(s["pictures"].get("width", 900)))
-        self.pic_h.setValue(int(s["pictures"].get("height", 600)))
+        p = s["pictures"]
+        self.pic_setup.setChecked(bool(p.get("setup", True)))
+        self.setup_size.set(int(p.get("width", 480)), int(p.get("height", 320)), bool(p.get("lock", True)))
+        self.pic_tools.setChecked(bool(p.get("tools", True)))
+        self.tool_size.set(int(p.get("tool_width", 64)), int(p.get("tool_height", 64)), bool(p.get("tool_lock", True)))
         self.tc_time.setValue(float(s.get("tool_change_time", 0.0)))
         self._fill_sections()
         self._fill_job_fields()
@@ -314,7 +365,16 @@ class SettingsDialog:
         s["trim_zeros"] = self.trim.isChecked()
         s["hide_empty"] = self.hide_empty.isChecked()
         s["used_tools_only"] = self.used_only.isChecked()
-        s["pictures"] = {"setup": self.pic_setup.isChecked(), "tools": self.pic_tools.isChecked(), "width": self.pic_w.value(), "height": self.pic_h.value()}
+        s["pictures"] = {
+            "setup": self.pic_setup.isChecked(),
+            "width": self.setup_size.width.value(),
+            "height": self.setup_size.height.value(),
+            "lock": self.setup_size.lock.isChecked(),
+            "tools": self.pic_tools.isChecked(),
+            "tool_width": self.tool_size.width.value(),
+            "tool_height": self.tool_size.height.value(),
+            "tool_lock": self.tool_size.lock.isChecked(),
+        }
         s["tool_change_time"] = self.tc_time.value()
         self._collect_job_fields()
         s["signoff"] = [self.signoff.item(i).text() for i in range(self.signoff.count()) if self.signoff.item(i).text().strip()]

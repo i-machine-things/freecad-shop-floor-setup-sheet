@@ -191,6 +191,31 @@ def job_tests():
     text3, _ = sheet.make(job, s3, {})
     heads3 = re.findall(r"<th>([^<]*)</th>", text3.split('class="table tools"')[1].split("</table>")[0])
     check("with empty columns kept, the tools table has Corner radius though no tool has one", "Corner radius" in heads3, heads3)
+    png = sheet.data_uri(b"\x89PNG\r\n\x1a\n" + b"\0" * 16)
+    s7 = config.defaults()
+    s7["pictures"].update(width=300, height=200, tool_width=40, tool_height=90, tool_lock=True)
+    text7, _ = sheet.make(job, s7, {}, {"setup": png, "tools": {1: png, 2: png}})
+    tool_imgs = re.findall(r'<img src="data:[^"]*" style="([^"]*)"', text7.split('class="table tools"')[1].split("</table>")[0])
+    check(
+        "the tool pictures at the size set, keeping their proportions in that box while locked",
+        tool_imgs == ["width:40px;height:90px;object-fit:contain"] * 2,
+        tool_imgs,
+    )
+    check(
+        "the setup picture shown at the width set (it is made at that width and height)",
+        'style="width:300px;max-width:100%;height:auto" alt="The setup"' in text7,
+    )
+    s7["pictures"]["tool_lock"] = False
+    text7, _ = sheet.make(job, s7, {}, {"tools": {1: png}})
+    check("unlocked, a tool picture is stretched to the box", "width:40px;height:90px;object-fit:fill" in text7)
+    old_pictures = config.defaults()
+    old_pictures["pictures"] = {"setup": False, "tools": True, "width": 900, "height": 600}
+    m = config.merged(old_pictures)
+    check(
+        "settings saved before the tool picture size get it, and keep their own setup picture size",
+        m["pictures"]["tool_width"] == 64 and m["pictures"]["tool_lock"] is True and m["pictures"]["width"] == 900 and m["pictures"]["setup"] is False,
+        m["pictures"],
+    )
     s4 = config.defaults()
     s4["units"] = "mm"
     _, d4 = sheet.make(job, s4, {})

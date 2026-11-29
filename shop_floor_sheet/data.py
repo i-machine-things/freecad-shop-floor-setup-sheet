@@ -472,6 +472,25 @@ def collect(job, settings, job_values=None, pictures=None):
     if any("*" in o["cycle_time"] for o in ops):
         checks.append("* A time marked so leaves out moves it could not time; see above.")
 
+    # --- the pictures' sizes ---
+    pic = settings["pictures"]
+    sizes = {
+        "setup_width": int(pic.get("width", 480)),
+        "setup_height": int(pic.get("height", 320)),
+        "tool_width": int(pic.get("tool_width", 64)),
+        "tool_height": int(pic.get("tool_height", 64)),
+        "tool_lock": bool(pic.get("tool_lock", True)),
+    }
+    # the setup picture is made at its own width and height: shown at its width, it keeps them
+    sizes["setup_style"] = "width:%dpx;max-width:100%%;height:auto" % sizes["setup_width"]
+    sizes["tool_style"] = "width:%dpx;height:%dpx;object-fit:%s" % (
+        sizes["tool_width"],
+        sizes["tool_height"],
+        "contain" if sizes["tool_lock"] else "fill",
+    )
+    for t in tools:
+        t["picture_style"] = sizes["tool_style"]
+
     # --- the sections, as the settings show them ---
     hide_empty = settings.get("hide_empty", True)
     values = {"job": jobv, "setup": setup, "totals": totals}
@@ -492,6 +511,7 @@ def collect(job, settings, job_values=None, pictures=None):
                 if f["key"] == "picture":
                     if value and settings["pictures"].get("setup", True):
                         s["picture"] = value
+                        s["picture_style"] = sizes["setup_style"]
                     continue
                 if hide_empty and not value:
                     continue
@@ -508,7 +528,12 @@ def collect(job, settings, job_values=None, pictures=None):
             s["rows"] = [
                 {
                     "cells": [
-                        {"value": "" if c["key"] == "picture" else r.get(c["key"], ""), "image": r.get(c["key"], "") if c["key"] == "picture" else "", "key": c["key"]}
+                        {
+                            "value": "" if c["key"] == "picture" else r.get(c["key"], ""),
+                            "image": r.get(c["key"], "") if c["key"] == "picture" else "",
+                            "image_style": sizes["tool_style"] if c["key"] == "picture" else "",
+                            "key": c["key"],
+                        }
                         for c in cols
                     ]
                 }
@@ -549,6 +574,7 @@ def collect(job, settings, job_values=None, pictures=None):
         "signoff": [{"label": label} for label in settings["signoff"]],
         "sections": sections,
         "units": u.name,
+        "pictures": sizes,
         "generator": "Shop Floor Setup Sheet %s" % VERSION,
         "generated": jobv["date"],
     }

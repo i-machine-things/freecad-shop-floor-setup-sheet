@@ -30,14 +30,14 @@
   .grid .value { font-weight: 600; overflow-wrap: anywhere; }
   .with-picture { display: flex; gap: 16px; align-items: flex-start; }
   .with-picture .grid { flex: 1; }
-  .with-picture img { width: 46%; max-width: 480px; border: 1px solid var(--rule); }
+  .with-picture img { flex: none; border: 1px solid var(--rule); }
   table { width: 100%; border-collapse: collapse; font-size: 9.5pt; }
   thead { display: table-header-group; }
   th, td { border: 1px solid var(--rule); padding: 3px 5px; text-align: left; vertical-align: top; }
   th { background: var(--shade); font-weight: 700; white-space: nowrap; }
   tbody tr:nth-child(even) td { background: #f8f9fa; }
   tr { break-inside: avoid; }
-  td img { max-width: 64px; max-height: 64px; display: block; }
+  td img { display: block; }
   .notes .note { margin-bottom: 8px; }
   .notes .label { font-weight: 700; }
   .notes .text { white-space: pre-wrap; border-left: 3px solid var(--rule); padding: 2px 8px; }
@@ -63,11 +63,11 @@
 
 {{#sections}}
 {{#is_job}}<section class="job"><h2>{{title}}</h2><div class="grid">{{#fields}}<div class="field"><span class="label">{{label}}</span><span class="value">{{value}}</span></div>{{/fields}}</div></section>{{/is_job}}
-{{#is_setup}}<section class="setup"><h2>{{title}}</h2><div class="with-picture"><div class="grid">{{#fields}}<div class="field"><span class="label">{{label}}</span><span class="value">{{value}}</span></div>{{/fields}}</div>{{#picture}}<img src="{{{picture}}}" alt="The setup">{{/picture}}</div></section>{{/is_setup}}
+{{#is_setup}}<section class="setup"><h2>{{title}}</h2><div class="with-picture"><div class="grid">{{#fields}}<div class="field"><span class="label">{{label}}</span><span class="value">{{value}}</span></div>{{/fields}}</div>{{#picture}}<img src="{{{picture}}}" style="{{picture_style}}" alt="The setup">{{/picture}}</div></section>{{/is_setup}}
 {{#is_totals}}<section class="totals"><h2>{{title}}</h2><div class="grid">{{#fields}}<div class="field"><span class="label">{{label}}</span><span class="value">{{value}}</span></div>{{/fields}}</div></section>{{/is_totals}}
 {{#is_table}}<section class="table {{key}}"><h2>{{title}}</h2>
 <table><thead><tr>{{#columns}}<th>{{label}}</th>{{/columns}}</tr></thead>
-<tbody>{{#rows}}<tr>{{#cells}}<td>{{#image}}<img src="{{{image}}}" alt="">{{/image}}{{^image}}{{value}}{{/image}}</td>{{/cells}}</tr>{{/rows}}</tbody></table></section>{{/is_table}}
+<tbody>{{#rows}}<tr>{{#cells}}<td>{{#image}}<img src="{{{image}}}" style="{{image_style}}" alt="">{{/image}}{{^image}}{{value}}{{/image}}</td>{{/cells}}</tr>{{/rows}}</tbody></table></section>{{/is_table}}
 {{#is_notes}}<section class="notes"><h2>{{title}}</h2>{{#notes}}<div class="note"><div class="label">{{label}}</div><div class="text">{{text}}</div></div>{{/notes}}</section>{{/is_notes}}
 {{#is_checks}}<section class="checks"><h2>{{title}}</h2><ul>{{#items}}<li>{{text}}</li>{{/items}}</ul></section>{{/is_checks}}
 {{#is_signoff}}<section class="signoff"><h2>{{title}}</h2><div class="boxes">{{#boxes}}<div class="box"><div class="label">{{label}}</div><div class="line">Name <span></span></div><div class="line">Date <span></span></div></div>{{/boxes}}</div></section>{{/is_signoff}}
