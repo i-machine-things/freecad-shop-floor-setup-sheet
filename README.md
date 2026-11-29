@@ -116,6 +116,12 @@ The built-in template draws `sections`, so the Sections tab decides what it show
 your own can do the same, or use any value by its name. A template whose blocks do not pair up is
 refused when you click OK, with the line it goes wrong on.
 
+The picture sizes reach a template through `{{picture_style}}` on the setup picture's `img` and
+`{{image_style}}` on a table cell's `img`. A template without them sizes its pictures itself, and
+the sizes in the preferences do nothing: a copy of an older built-in template, say. The Template tab
+then says so under it, and so does FreeCAD's report view when a sheet is made: save a new copy of
+the built-in template, or add them to yours.
+
 ## Limits
 
 - Cycle times are estimates: the feeds as programmed, rapids at the tool controller's rapid rates

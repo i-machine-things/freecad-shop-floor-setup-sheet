@@ -313,6 +313,13 @@ class SettingsWidget:
         copy_button.setObjectName("sfssCopyTemplate")
         copy_button.clicked.connect(self._copy_template)
         v.addWidget(copy_button)
+        self.template_note = QtGui.QLabel()
+        self.template_note.setObjectName("sfssTemplateNote")
+        self.template_note.setWordWrap(True)
+        self.template_note.setStyleSheet("color: #b35c00;")
+        v.addWidget(self.template_note)
+        self.template.textChanged.connect(lambda *_: self._check_template())
+        self.custom.toggled.connect(lambda *_: self._check_template())
         v.addWidget(
             QtGui.QLabel(
                 "A template is a web page with names in double braces: {{program}}, {{#tools}}…{{/tools}}.\n"
@@ -355,6 +362,7 @@ class SettingsWidget:
         self.open_after.setChecked(bool(out.get("open", True)))
         self.template.setText(s.get("template", ""))
         (self.custom if s.get("template") else self.builtin).setChecked(True)
+        self._check_template()
 
     def collect(self):
         s = self.settings
@@ -606,6 +614,29 @@ class SettingsWidget:
         if path:
             self.fixed.setText(path)
             self.folder.setCurrentIndex(self.folder.findData("fixed"))
+
+    def _check_template(self):
+        """A note under the template when it does not use the picture sizes set on the Sheet
+        tab (a copy of an older built-in template, say)."""
+        from . import sheet
+
+        note = ""
+        path = self.template.text().strip()
+        if self.custom.isChecked() and path:
+            try:
+                with open(path, encoding="utf-8") as f:
+                    missing = sheet.missing_sizes(f.read())
+            except OSError as e:
+                missing = []
+                note = "This template cannot be read: %s" % e
+            if missing:
+                note = (
+                    "This template does not use %s size, so the sizes set on the Sheet tab do "
+                    "nothing: it sizes its pictures itself. It may be a copy of an older built-in "
+                    "template: save a new copy to start from, or add them to it." % " or ".join(missing)
+                )
+        self.template_note.setText(note)
+        self.template_note.setVisible(bool(note))
 
     def copy_template(self, path):
         shutil.copyfile(TEMPLATE, path)

@@ -235,11 +235,33 @@ def main():
     settle(5)
     shot(sd.dialog, "settings-job-fields.png")
     sd.tabs.setCurrentIndex(5)
+    from shop_floor_sheet import TEMPLATE
+
+    old = os.path.join(OUT, "old-template.html")
+    text_old = open(TEMPLATE, encoding="utf-8").read().replace(' style="{{picture_style}}"', "").replace(' style="{{image_style}}"', "")
+    open(old, "w", encoding="utf-8").write(text_old)
+    sd.template.setText(old)
+    sd.custom.setChecked(True)
+    settle(5)
+    note = sd.template_note.text()
+    shown = sd.template_note.isVisible()
+    shot(sd.dialog, "settings-template-old.png")
+    sd.builtin.setChecked(True)
+    settle(2)
+    check(
+        "a template that does not use the picture sizes gets a note under it saying so (both pictures); "
+        "the built-in one none",
+        shown and "setup picture" in note and "tool pictures" in note and not sd.template_note.isVisible(),
+        note[:120],
+    )
     copy = os.path.join(OUT, "my-template.html")
     sd.copy_template(copy)
     settle(5)
     shot(sd.dialog, "settings-template.png")
-    check("Save a copy of the built-in template writes it and picks it", os.path.isfile(copy) and sd.custom.isChecked() and sd.template.text() == copy)
+    check(
+        "Save a copy of the built-in template writes it and picks it; it uses the sizes, so no note",
+        os.path.isfile(copy) and sd.custom.isChecked() and sd.template.text() == copy and not sd.template_note.isVisible(),
+    )
     pref.saveSettings()
     sd.dialog.close()
     settle(5)

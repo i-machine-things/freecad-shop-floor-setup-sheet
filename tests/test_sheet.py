@@ -216,6 +216,20 @@ def job_tests():
         m["pictures"]["tool_width"] == 64 and m["pictures"]["tool_lock"] is True and m["pictures"]["width"] == 900 and m["pictures"]["setup"] is False,
         m["pictures"],
     )
+    from shop_floor_sheet import TEMPLATE
+
+    builtin = open(TEMPLATE, encoding="utf-8").read()
+    old = builtin.replace(' style="{{picture_style}}"', "").replace(' style="{{image_style}}"', "")
+    check(
+        "a template that sizes its pictures itself (like a copy of the first built-in one) is found out, "
+        "both pictures; the built-in one uses both sizes",
+        len(sheet.missing_sizes(old)) == 2 and sheet.missing_sizes(builtin) == [],
+        sheet.missing_sizes(old),
+    )
+    check(
+        "a template sizing the tool pictures per tool ({{#tools}}…{{picture_style}}) uses the tool size",
+        len(sheet.missing_sizes('{{#is_setup}}<img style="{{picture_style}}">{{/is_setup}}{{#tools}}<img style="{{picture_style}}">{{/tools}}')) == 0,
+    )
     s4 = config.defaults()
     s4["units"] = "mm"
     _, d4 = sheet.make(job, s4, {})

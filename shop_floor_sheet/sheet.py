@@ -40,6 +40,19 @@ def template_text(settings):
         return f.read(), path
 
 
+def missing_sizes(text):
+    """The picture sizes a template leaves out: [] if it uses them all. A template saved from an
+    older built-in one, or written by hand, sizes its pictures itself; the settings' sizes then
+    do nothing."""
+    missing = []
+    if "picture_style" not in text and "setup_style" not in text:
+        missing.append("the setup picture's ({{picture_style}} on its img)")
+    in_tools = "{{#tools}}" in text and "picture_style" in text.split("{{#tools}}", 1)[1]
+    if "image_style" not in text and "tool_style" not in text and not in_tools:
+        missing.append("the tool pictures' ({{image_style}} on a table cell's img)")
+    return missing
+
+
 def make(job, settings, job_values=None, pictures=None):
     """The sheet for job, as HTML text."""
     pictures = dict(pictures or {})
@@ -47,7 +60,19 @@ def make(job, settings, job_values=None, pictures=None):
     if logo and "logo" not in pictures:
         pictures["logo"] = data_uri(logo)
     sheet = data.collect(job, settings, job_values, pictures)
-    text, _ = template_text(settings)
+    text, path = template_text(settings)
+    missing = missing_sizes(text) if path != TEMPLATE else []
+    if missing:
+        try:
+            import FreeCAD
+
+            FreeCAD.Console.PrintWarning(
+                "Shop Floor Setup Sheet: the template %s does not use %s size, so the size set in "
+                "the preferences does nothing. Save a new copy of the built-in template to start "
+                "from, or add it to yours.\n" % (path, " or ".join(missing))
+            )
+        except ImportError:
+            pass
     return render.render(text, sheet), sheet
 
 
