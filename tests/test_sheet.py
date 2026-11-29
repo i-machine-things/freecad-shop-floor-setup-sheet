@@ -72,6 +72,50 @@ def pure():
         "%s %s %s" % (st.cut, st.rapid, end),
     )
 
+    import FreeCAD as App
+
+    rot = App.Rotation(App.Vector(1, 2, 3), 37)
+    move = App.Vector(5, -7, 11)
+    prog = [("G0", {"X": 0.0, "Y": 0.0, "Z": 5.0}), ("G1", {"Z": -1.0}), ("G1", {"X": 10.0}), ("G1", {"Y": 4.0}), ("G2", {"X": 0.0, "Y": 4.0, "I": -5.0, "J": 0.0})]
+
+    def moved(cmds):
+        out, pos = [], [None, None, None]
+        for name, p in cmds:
+            for i, k in enumerate("XYZ"):
+                if k in p:
+                    pos[i] = p[k]
+            v = rot.multVec(App.Vector(*pos)) + move
+            out.append((name, {"X": v.x, "Y": v.y, "Z": v.z}))
+        return out
+
+    fit = trace.fit_frame(prog, moved(prog))
+    ok = fit is not None
+    if ok:
+        r, t = fit
+        m = App.Matrix(r[0][0], r[0][1], r[0][2], 0, r[1][0], r[1][1], r[1][2], 0, r[2][0], r[2][1], r[2][2], 0)
+        ok = App.Rotation(m).isSame(rot, 1e-9) and (App.Vector(*t) - move).Length < 1e-9
+    check("a work offset's frame on the part: a known turn and shift are found from the moves", ok)
+    line = [("G0", {"X": float(i), "Y": 0.0, "Z": 0.0}) for i in range(5)]
+    from shop_floor_sheet import pictures as pics
+
+    same = pics._same_frames(
+        [
+            {"label": "G54", "origin": App.Vector(1, 2, 3), "rotation": App.Rotation()},
+            {"label": "G55", "origin": App.Vector(1, 2, 3), "rotation": App.Rotation()},
+            {"label": "G56", "origin": App.Vector(1, 2, 3), "rotation": App.Rotation(App.Vector(0, 1, 0), 90)},
+        ]
+    )
+    check(
+        "work offsets at the same zero, turned the same way, get one label (G54, G55); one turned another way its own",
+        [f["label"] for f in same] == ["G54, G55", "G56"],
+        [f["label"] for f in same],
+    )
+    check(
+        "points all on one line, or moves that are not the same ones, pin no frame",
+        trace.fit_frame(line, moved(line)) is None and trace.fit_frame(prog, moved(prog)[:-1]) is None
+        and trace.fit_frame(prog, [(n, dict(p, X=p["X"] * 2)) for n, p in moved(prog)]) is None,
+    )
+
     s = config.defaults()
     old = copy.deepcopy(s)
     old["sections"] = [x for x in old["sections"] if x["key"] != "checks"]
@@ -156,6 +200,15 @@ def job_tests():
         d["setup"]["stock_size"],
     )
     check("the sheet is a well-formed web page", wellformed(text))
+    frames = {f["label"]: f for f in data.work_offset_frames(data.trace_job(job))}
+    z = FreeCAD.Vector(0, 0, 1)
+    check(
+        "each work offset's frame on the part: G54 at the document's origin, square to it; G55's Z "
+        "pointing out of the side face its pocket is cut in (+X)",
+        set(frames) == {"G54", "G55"} and frames["G54"]["origin"].Length < 1e-6 and abs(frames["G54"]["rotation"].Angle) < 1e-9
+        and (frames["G55"]["rotation"].multVec(z) - FreeCAD.Vector(1, 0, 0)).Length < 1e-6,
+        {k: (tuple(round(c, 4) for c in f["origin"]), tuple(round(c, 4) for c in f["rotation"].multVec(z))) for k, f in frames.items()},
+    )
     check(
         "it shows the job's own fields: the part number in the Job section, the notes as a paragraph",
         "PN-77" in text and "No coolant on the side pocket." in text,

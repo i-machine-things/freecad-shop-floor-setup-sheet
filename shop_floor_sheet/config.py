@@ -157,6 +157,7 @@ def defaults():
             "width": 480,
             "height": 320,
             "lock": True,
+            "gnomons": True,  # each work offset's axes and number in the setup picture
             "tools": True,
             "tool_width": 64,
             "tool_height": 64,

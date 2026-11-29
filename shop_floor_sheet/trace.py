@@ -31,6 +31,7 @@ class Trace:
         self.note = ""  # why the program could not be read, if it could not
         self.posted = False  # read from the post-processor (False: from the document only)
         self.post = ""
+        self.machine = None
 
 
 def fixture_word(command):
@@ -228,6 +229,52 @@ def _cycle(st, pos, params, name, feed, rates, retract, z0):
     st._z(pos[2])
 
 
+# --- where a work offset is on the part --------------------------------------------------
+
+
+def _end_points(commands):
+    """Where each command leaves the tool, once X, Y and Z are all known (None before)."""
+    pos = [None, None, None]
+    out = []
+    for c in commands:
+        params = c.Parameters if hasattr(c, "Parameters") else c[1]
+        for i, k in enumerate("XYZ"):
+            if k in params:
+                pos[i] = float(params[k])
+        out.append(tuple(pos) if None not in pos else None)
+    return out
+
+
+def fit_frame(program, document, tolerance=1e-3):
+    """(R, t), 3×3 and 3 nested lists, with document = R · program + t, the rigid move that
+    takes the program's numbers for a toolpath to the same toolpath on the part: R's columns are
+    the program's X, Y and Z on the part, t is where its X0 Y0 Z0 is. program and document are
+    the same moves (Path commands, one for one). None if they are not (not as many, or not one
+    rigid move to tolerance mm) or if their points are all on one line, which leaves a turn
+    about it open."""
+    import numpy
+
+    if len(program) != len(document):
+        return None
+    pairs = [(a, b) for a, b in zip(_end_points(program), _end_points(document)) if a is not None and b is not None]
+    if len(pairs) < 3:
+        return None
+    p = numpy.array([a for a, _ in pairs], dtype=float)
+    d = numpy.array([b for _, b in pairs], dtype=float)
+    pc, dc = p.mean(axis=0), d.mean(axis=0)
+    p0, d0 = p - pc, d - dc
+    s = numpy.linalg.svd(p0, compute_uv=False)
+    if s[0] < 1e-9 or s[1] < 1e-6 * max(1.0, s[0]):
+        return None  # on one line
+    u, _, vt = numpy.linalg.svd(p0.T @ d0)
+    sign = numpy.sign(numpy.linalg.det(vt.T @ u.T)) or 1.0
+    r = vt.T @ numpy.diag([1.0, 1.0, sign]) @ u.T
+    t = dc - r @ pc
+    if numpy.sqrt(numpy.mean(numpy.sum((p @ r.T + t - d) ** 2, axis=1))) > tolerance:
+        return None
+    return r.tolist(), t.tolist()
+
+
 # --- the program, from the post-processor ---------------------------------------------------
 
 
@@ -289,15 +336,27 @@ def post_items(job):
     if p is None:
         return None, name, "its post-processor %r could not be loaded" % name
     snap = []
+    framed = []  # each operation's moves just after they are framed: still one for one with
+    # the operation's own (the post's later steps may merge, split or add moves)
     if machine is not None:
         p._dialog_handled = True  # as the Post dialog runs it: no questions
         original = p._optimize_duplicates_doubles
+        original_frames = p._expand_workplane_frames
 
         def capture(postables):
             snap.extend(_snapshot(postables))
             return original(postables)
 
+        def frames(postables):
+            result = original_frames(postables)
+            for _, items in result:
+                for item in items:
+                    if item.item_type == "operation":
+                        framed.append(list(item.path.Commands) if item.path else [])
+            return result
+
         p._optimize_duplicates_doubles = capture
+        p._expand_workplane_frames = frames
         try:
             p.export2()
         except Exception as e:
@@ -308,6 +367,10 @@ def post_items(job):
             snap.extend(_snapshot(p._buildPostList()))
         except Exception as e:
             return None, name, "posting it failed: %s" % e
+        framed.extend(it["commands"] for it in snap if it["type"] == "operation")
+    for it in snap:
+        if it["type"] == "operation":
+            it["framed"] = framed.pop(0) if framed else None
     return snap, name, ""
 
 
@@ -378,6 +441,7 @@ def walk(items, machine=None, base_op=None):
                 "fixture": fixture,
                 "rotary": dict(rotary),
                 "stats": st,
+                "framed": it.get("framed"),
             }
         )
     tr.sections = sections

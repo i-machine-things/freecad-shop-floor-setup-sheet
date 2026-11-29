@@ -2,6 +2,7 @@
 """GUI test for Shop Floor Setup Sheet: the buttons, the Make dialog, the setup picture and the
 settings dialog, in FreeCAD 26.3. Run with tests/run_gui_test.sh."""
 
+import base64
 import os
 import re
 import sys
@@ -147,8 +148,6 @@ def main():
     settle(10)
     text = open(path, encoding="utf-8").read()
     check("the sheet is made, with the setup picture in it", "data:image/png;base64," in text.split('class="setup"')[1].split("</section>")[0])
-    import base64
-
     picture = base64.b64decode(text.split('class="setup"')[1].split("base64,")[1].split('"')[0])
     img = QtGui.QImage.fromData(picture)
     corner = img.copy(img.width() - 150, 0, 150, 150)
@@ -163,6 +162,35 @@ def main():
     )
     values = data.job_field_values(job, config.load())
     check("the job's own fields are saved on the job", values["part_number"] == "PN-GUI-1" and "Indicate" in values["notes"], values["part_number"])
+
+    # --- the work offsets' axes in the setup picture ---
+    from shop_floor_sheet import pictures as pics
+
+    def axis_pixels(uri):
+        img = QtGui.QImage.fromData(base64.b64decode(uri.split("base64,")[1]))
+        counts = [0, 0, 0]
+        for x in range(0, img.width(), 2):
+            for y in range(0, img.height(), 2):
+                c = QtGui.QColor(img.pixel(x, y))
+                rgb = (c.red(), c.green(), c.blue())
+                for i, want in enumerate(pics.AXIS_COLORS):
+                    if all(abs(v - 255 * w) < 40 for v, w in zip(rgb, want)):
+                        counts[i] += 1
+        return counts, img
+
+    scene = pics.objects_root(view)
+    children = scene.getNumChildren()
+    frames = data.work_offset_frames(data.trace_job(job))
+    on, img_on = axis_pixels(pics.setup_picture(job, 960, 640, frames))
+    off, _ = axis_pixels(pics.setup_picture(job, 960, 640, None))
+    img_on.save(os.path.join(OUT, "setup-gnomons.png"))
+    check(
+        "with the work offsets shown, the picture has their red X, green Y and blue Z axes (G54 and G55); without, none",
+        [f["label"] for f in frames] == ["G54", "G55"] and all(n > 30 for n in on) and all(n < 5 for n in off)
+        and scene.getTypeId().getName().getString() == "SoFCUnifiedSelection",
+        "on %s, off %s" % (on, off),
+    )
+    check("and the 3D view's scene is as it was", scene.getNumChildren() == children, "%d / %d" % (scene.getNumChildren(), children))
     check("and the sheet shows them", "PN-GUI-1" in text and "Indicate the back edge." in text)
     doc.undo()
     check("saving them is one step to undo", not data.job_field_values(job, config.load())["part_number"])
@@ -290,8 +318,6 @@ def main():
     dlg.dialog.reject()
     text2 = open(path2, encoding="utf-8").read()
     table = text2.split('class="table operations"')[1].split("</table>")[0]
-    import base64
-
     setup = text2.split('class="setup"')[1].split("</section>")[0]
     img = QtGui.QImage.fromData(base64.b64decode(setup.split("base64,")[1].split('"')[0]))
     check(

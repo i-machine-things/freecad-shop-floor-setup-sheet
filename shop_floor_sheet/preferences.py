@@ -145,6 +145,14 @@ class SettingsWidget:
         f.addRow("Tools", self.used_only)
         self.pic_setup, self.setup_size = self._picture_row(f, "Setup picture", "sfssPicSetup", 100, 4000)
         self.pic_setup.setToolTip("The part on its stock, with the job's work planes. Made at twice this size, to print sharp.")
+        self.gnomons = QtGui.QCheckBox("Show each work offset's axes in it, labelled with its number (G54, G55…)")
+        self.gnomons.setObjectName("sfssGnomons")
+        self.gnomons.setToolTip(
+            "At each work offset's X0 Y0 Z0 on the part, its X (red), Y (green) and Z (blue) as the\n"
+            "program's numbers point them, worked out from the operations cut under it.\n"
+            "In place of the work planes' own axes."
+        )
+        f.addRow("", self.gnomons)
         self.pic_tools, self.tool_size = self._picture_row(f, "Tool pictures", "sfssPicTools", 16, 1000)
         self.tool_size.lock.setToolTip(
             "Ticked: the width and height change together, and each tool's picture keeps its own\n"
@@ -347,6 +355,7 @@ class SettingsWidget:
         p = s["pictures"]
         self.pic_setup.setChecked(bool(p.get("setup", True)))
         self.setup_size.set(int(p.get("width", 480)), int(p.get("height", 320)), bool(p.get("lock", True)))
+        self.gnomons.setChecked(bool(p.get("gnomons", True)))
         self.pic_tools.setChecked(bool(p.get("tools", True)))
         self.tool_size.set(int(p.get("tool_width", 64)), int(p.get("tool_height", 64)), bool(p.get("tool_lock", True)))
         self.tc_time.setValue(float(s.get("tool_change_time", 0.0)))
@@ -378,6 +387,7 @@ class SettingsWidget:
             "width": self.setup_size.width.value(),
             "height": self.setup_size.height.value(),
             "lock": self.setup_size.lock.isChecked(),
+            "gnomons": self.gnomons.isChecked(),
             "tools": self.pic_tools.isChecked(),
             "tool_width": self.tool_size.width.value(),
             "tool_height": self.tool_size.height.value(),

@@ -228,6 +228,40 @@ def _document_trace(job):
     return tr
 
 
+def work_offset_frames(tr):
+    """Each work offset (and rotary position) the program cuts at, in program order, with where
+    its X0 Y0 Z0 is on the part and which way its axes point there, as its operations' toolpaths
+    show: [{"label", "fixture", "rotary", "origin": Vector, "rotation": Rotation}]. A work offset
+    with no operation that pins it down is left out."""
+    import PathScripts.PathUtils as PathUtils
+
+    rotaries = {}
+    for e in tr.operations:
+        rotaries.setdefault(e["fixture"] or "", set()).add(rotary_text(e["rotary"]))
+    out, seen = [], {}
+    for e in tr.operations:
+        key = (e["fixture"] or "", rotary_text(e["rotary"]))
+        if key in seen and seen[key] is not None:
+            continue
+        frame = None
+        if e.get("framed"):
+            try:
+                document = PathUtils.getPathWithPlacement(e["op"]).Commands
+                frame = trace.fit_frame(e["framed"], document)
+            except Exception:
+                frame = None
+        seen[key] = frame
+        if frame is None:
+            continue
+        r, t = frame
+        m = FreeCAD.Matrix(r[0][0], r[0][1], r[0][2], 0, r[1][0], r[1][1], r[1][2], 0, r[2][0], r[2][1], r[2][2], 0)
+        label = key[0] or "?"
+        if len(rotaries.get(key[0], ())) > 1 and key[1]:
+            label += " " + key[1]
+        out.append({"label": label, "fixture": key[0], "rotary": key[1], "origin": FreeCAD.Vector(*t), "rotation": FreeCAD.Rotation(m)})
+    return out
+
+
 def trace_job(job):
     """The Trace of job's program: from its post-processor, else from the document."""
     items, post, note = trace.post_items(job)
@@ -264,12 +298,12 @@ def program_number(job, machine):
     return job.Label
 
 
-def collect(job, settings, job_values=None, pictures=None):
+def collect(job, settings, job_values=None, pictures=None, tr=None):
     """The sheet's data for job: a dict for the template (see the README's template reference).
     job_values: the job's own fields (default: as saved on the job). pictures: {"setup": data
-    URI, "tools": {tool number: data URI}} (made in the GUI)."""
+    URI, "tools": {tool number: data URI}} (made in the GUI). tr: its Trace, if made already."""
     pictures = pictures or {}
-    tr = trace_job(job)
+    tr = tr or trace_job(job)
     machine = getattr(tr, "machine", None)
     if settings["units"] == "inch":
         inch = True

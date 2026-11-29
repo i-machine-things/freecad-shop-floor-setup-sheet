@@ -164,13 +164,17 @@ def make(job, settings, values, path, open_after=True, pictures=True):
     else:
         doc.abortTransaction()
     found = {}
+    tr = data.trace_job(job)  # once, for the picture's work offsets and the sheet
     if pictures:
         if settings["pictures"].get("setup", True):
+            frames = data.work_offset_frames(tr) if settings["pictures"].get("gnomons", True) else None
             # made at twice the size it is shown at, to print sharp
-            found["setup"] = pics.setup_picture(job, 2 * int(settings["pictures"].get("width", 480)), 2 * int(settings["pictures"].get("height", 320)))
+            found["setup"] = pics.setup_picture(
+                job, 2 * int(settings["pictures"].get("width", 480)), 2 * int(settings["pictures"].get("height", 320)), frames, scale=2
+            )
         if settings["pictures"].get("tools", True):
             found["tools"] = pics.tool_pictures(job)
-    text, _ = sheet.make(job, settings, values, found)
+    text, _ = sheet.make(job, settings, values, found, tr)
     sheet.write(path, text)
     FreeCAD.Console.PrintMessage("Shop Floor Setup Sheet: %s\n" % path)
     if open_after:

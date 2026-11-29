@@ -53,13 +53,13 @@ def missing_sizes(text):
     return missing
 
 
-def make(job, settings, job_values=None, pictures=None):
-    """The sheet for job, as HTML text."""
+def make(job, settings, job_values=None, pictures=None, tr=None):
+    """The sheet for job, as HTML text (and its data). tr: the job's Trace, if made already."""
     pictures = dict(pictures or {})
     logo = settings["shop"].get("logo", "")
     if logo and "logo" not in pictures:
         pictures["logo"] = data_uri(logo)
-    sheet = data.collect(job, settings, job_values, pictures)
+    sheet = data.collect(job, settings, job_values, pictures, tr)
     text, path = template_text(settings)
     missing = missing_sizes(text) if path != TEMPLATE else []
     if missing:

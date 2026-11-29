@@ -32,7 +32,10 @@ add-ons change the posting:
   and your own fields.
 - **Setup**: the WCS (with [CAM WCS](https://github.com/i-machine-things/freecad-cam-wcs), the
   job's WCS; else the document's origin), the work offsets, the stock's size and corners from
-  program zero, and a picture of the part on its stock with the job's work planes.
+  program zero, and a picture of the part on its stock. In the picture, each work offset's axes
+  (X red, Y green, Z blue) at its X0 Y0 Z0, labelled with its number at the tip of its Z. Where
+  each zero is and which way its axes point are worked out from the program: the moves of the
+  operations cut under that work offset, matched to the same moves on the part.
 - **Work offsets**: each work offset and rotary position the program cuts at, its work plane,
   and the operations cut there. This is what the operator sets up.
 - **Totals**: operations, tools, Z range, fastest feed, top spindle speed, cutting and rapid
@@ -63,6 +66,8 @@ pages.
   change time to add to the cycle time; and the pictures:
   - **Setup picture** and **Tool pictures**: shown or not, and their width and height on the
     sheet. The setup picture is made at twice that size, so it prints sharp.
+  - **Show each work offset's axes, labelled with its number** (on unless you untick it): the
+    work offsets in the setup picture, in place of the work planes' own axes.
   - **Lock aspect ratio**: while it is ticked, changing the width changes the height with it,
     and the other way round. A tool picture then keeps its own proportions inside its box;
     unticked, it is stretched to the box.
