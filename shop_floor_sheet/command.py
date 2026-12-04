@@ -232,14 +232,16 @@ class MakeSheet:
         if not path:
             return
         QtGui.QApplication.setOverrideCursor(QtCore.Qt.WaitCursor)
+        error = None
         try:
             make(dlg.current, dlg.settings, dlg.values(), path, dlg.open.isChecked())
         except (render.TemplateError, OSError, ValueError) as e:
+            error = e
+        finally:
             QtGui.QApplication.restoreOverrideCursor()
-            FreeCAD.Console.PrintError("Shop Floor Setup Sheet: %s\n" % e)
-            QtGui.QMessageBox.warning(FreeCADGui.getMainWindow(), TITLE, str(e))
-            return
-        QtGui.QApplication.restoreOverrideCursor()
+        if error is not None:
+            FreeCAD.Console.PrintError("Shop Floor Setup Sheet: %s\n" % error)
+            QtGui.QMessageBox.warning(FreeCADGui.getMainWindow(), TITLE, str(error))
 
 
 class _Manipulator:

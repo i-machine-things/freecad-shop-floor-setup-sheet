@@ -283,6 +283,21 @@ def main():
     sd._move_job_field(-1)
     sd.job_fields.item(1, 0).setText("Revision")
     check("moving job fields keeps blank-labeled rows in place", move_ok)
+    pn_row = next(r for r in range(sd.job_fields.rowCount()) if sd.job_fields.item(r, 0).data(QtCore.Qt.UserRole) == "part_number")
+    sd.job_fields.item(pn_row, 0).setText("Part code")  # renamed on the Job fields tab, not applied yet
+    sd.tabs.setCurrentIndex(1)
+    sd.sections.setCurrentRow(keys.index("job"))
+    settle(2)
+    pn_index = [f["key"] for f in config.section(sd.settings, "job")["fields"]].index("jf:part_number")
+    sd.fields.topLevelItem(pn_index).setText(1, "Part code")
+    same_as_draft = not config.section(sd.settings, "job")["fields"][pn_index].get("custom_label")
+    sd.fields.topLevelItem(pn_index).setText(1, "Part ID")
+    sd.job_fields.item(pn_row, 0).setText("Part number")
+    sd.tabs.setCurrentIndex(2)
+    check(
+        "a Sections label the same as the Job fields tab's current, unapplied one is no override",
+        same_as_draft and config.section(sd.settings, "job")["fields"][pn_index].get("custom_label"),
+    )
     settle(5)
     shot(sd.dialog, "settings-job-fields.png")
     sd.tabs.setCurrentIndex(5)

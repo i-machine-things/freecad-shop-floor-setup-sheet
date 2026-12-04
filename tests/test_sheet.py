@@ -42,6 +42,12 @@ def wellformed(text):
             if t not in VOID_TAGS:
                 self.stack.append(t)
 
+        def handle_startendtag(self, tag, attrs):
+            t = tag.lower()
+            self.seen.add(t)
+            if t not in VOID_TAGS:
+                self.error = True  # <div/> does not close a div
+
         def handle_endtag(self, tag):
             t = tag.lower()
             if t in VOID_TAGS:
@@ -118,8 +124,48 @@ def pure():
     check("moves: a G83 without Q marks its time incomplete", st.untracked_peck)
     st, _ = trace.path_stats([("G0", {"X": 0.0, "Y": 0.0, "Z": 2.0}), ("G99", {}), ("G81", {"X": 0.0, "Y": 0.0, "R": 2.0, "Z": -5.0, "F": 1.0}), ("G80", {})], {"X": 10.0, "Y": 10.0})
     check("moves: canned cycle retract without Z rapid rate marks estimate incomplete", st.no_rapid_rate)
-    st, _ = trace.path_stats([("G0", {"X": 0.0, "Y": 0.0, "Z": 10.0}), ("G98", {}), ("G81", {"X": 0.0, "Y": 0.0, "R": 2.0, "Z": 2.0, "F": 1.0}), ("G80", {})], {"X": 10.0, "Y": 10.0})
-    check("moves: G98 retract without Z rapid rate marks estimate incomplete", st.no_rapid_rate)
+    for zrate in (None, 4.0):  # already at R: the only Z rapid is G98's retract, R2 up to Z10
+        st = trace.Stats()
+        trace._cycle(st, [0.0, 0.0, 2.0], {"X": 0.0, "Y": 0.0, "R": 2.0, "Z": 2.0}, "G81", 1.0, {"X": 10.0, "Y": 10.0, **({"Z": zrate} if zrate else {})}, "G98", 10.0)
+        if zrate is None:
+            check("moves: G98's retract alone, with no Z rapid rate, marks the estimate incomplete", st.no_rapid_rate)
+        else:
+            check("moves: and with one, times it: 8 at 4 per second", not st.no_rapid_rate and abs(st.rapid_time - 2.0) < 1e-9, st.rapid_time)
+    import time as _time
+
+    started = _time.monotonic()
+    st, _ = trace.path_stats([("G0", {"X": 0.0, "Y": 0.0, "Z": 10.0}), ("G99", {}), ("G83", {"X": 0.0, "Y": 0.0, "R": 10.0, "Z": 0.0, "Q": 1e-16, "F": 1.0}), ("G80", {})], r)
+    check(
+        "moves: a G83 with a peck too small to count is timed as one plunge, marked incomplete, at once",
+        st.untracked_peck and abs(st.cut - 10) < 1e-9 and _time.monotonic() - started < 1.0,
+        (st.cut, _time.monotonic() - started),
+    )
+    check(
+        "an M6 is a whole word, also run together with T: M06T1 and M6 T2 count, M60, M16 and a comment do not",
+        len(trace.M6_WORD.findall("M06T1\nM6 T2\nM60\nM16")) == 2 and not trace.G4_WORD.search("G40 G43 H1"),
+    )
+    import Path as _Path
+
+    def tc_item(commands=(), text=""):
+        return {"section": "all", "type": "tool_controller" if commands else "str", "label": "", "source": None, "data": {}, "commands": list(commands), "text": text}
+
+    suppressed = _Path.Command("M6", {"T": 2.0})
+    suppressed.Annotations = {"tool_change_format": "no_tool_change"}
+    tr_t = trace.walk([tc_item([_Path.Command("M6", {"T": 1.0})]), tc_item([suppressed]), tc_item(text="M06T3 (M06 T9)\nG4 P10")])
+    check(
+        "walk: a posted M6 counts, one the machine suppresses does not, M06T3 in a text block does, its comment does not; "
+        "a G4 there marks the time incomplete",
+        tr_t.tool_changes == 2 and tr_t.untimed_dwell,
+        (tr_t.tool_changes, tr_t.untimed_dwell),
+    )
+    op_a, op_b = object(), object()
+    snap = [{"type": "command", "source": op_a}, {"type": "operation", "source": op_b}, {"type": "operation", "source": op_b}]
+    trace.pair_frames(snap, [(op_a, "a"), (op_b, "b1"), (op_b, "b2")])
+    check(
+        "frame samples pair by operation: one split by its rotary moves leaves its own unused",
+        [it.get("framed") for it in snap] == [None, "b1", "b2"],
+        [it.get("framed") for it in snap],
+    )
     check("extended work offsets keep P number in post text", trace._words("G54.1 P3")[0] == "G54.1 P3" and trace._words("G54.1 P4")[0] == "G54.1 P4")
     import Path
     tr_w = trace.walk(
@@ -206,7 +252,34 @@ def pure():
     except ValueError:
         bad_rejected = True
     check("import_file rejects invalid job_fields entry without label", bad_rejected)
+
+    def refused(text):
+        open(bad_json, "w", encoding="utf-8").write(text)
+        try:
+            config.import_file(bad_json)
+        except ValueError:
+            return True
+        return False
+
+    check(
+        "import refuses a tool-change allowance outside 0 to 3600 s (1e309 is infinity), a section without a "
+        "string key, and a show flag that is not true or false",
+        refused('{"tool_change_time": 1e309}') and refused('{"tool_change_time": 1e308}') and refused('{"tool_change_time": 3601}')
+        and refused('{"sections": [{"key": []}]}') and refused('{"sections": [{"key": "tools", "show": "false"}]}')
+        and not refused('{"tool_change_time": 30, "sections": [{"key": "tools", "show": false}]}'),
+    )
+    loose = config.merged({"tool_change_time": 1e308, "sections": [{"key": []}, {"key": "tools", "show": "false"}]})
+    check(
+        "stored settings like that fall back: allowance 0, the bad section skipped, the flag its default",
+        loose["tool_change_time"] == 0.0 and config.section(loose, "tools")["show"] is True,
+        (loose["tool_change_time"], config.section(loose, "tools")["show"]),
+    )
     check("wellformed detects unclosed HTML tags", not wellformed("<!doctype html><html><body><table></body></html>"))
+    page = "<!doctype html><html><head></head><body>%s</body></html>"
+    check(
+        "and a self-closed ordinary element (<div/>), while <br> and <br/> stay fine",
+        not wellformed(page % "<div/>") and wellformed(page % "<br>") and wellformed(page % "<br/>"),
+    )
 
 
 def job_tests():
@@ -402,6 +475,9 @@ def job_tests():
     s6["output"]["name"] = "{job.name}"
     p = sheet.output_path(job, s6, "O1")
     check("attribute lookup in name pattern falls back cleanly", p == os.path.join(OUT, "sheets", "O1 setup sheet.html"), p)
+    s6["output"]["name"] = "{job[foo]}"
+    p = sheet.output_path(job, s6, "O1")
+    check("so does an item lookup, {job[foo]}", p == os.path.join(OUT, "sheets", "O1 setup sheet.html"), p)
     FreeCAD.closeDocument(doc.Name)
 
     # --- a program number from the machine, and job override ---
@@ -458,10 +534,33 @@ def job_tests():
 
     Processor.PostProcessorFactory.get_post_processor = wrapped_get_pp
     try:
-        trace.post_items(job)
+        items_r, _, note_r = trace.post_items(job)
     finally:
         Processor.PostProcessorFactory.get_post_processor = orig_get_pp
-    check("post_items stops before remote_post", remote_calls == [], remote_calls)
+    captured_ops = [it["source"] for it in items_r or [] if it["type"] == "operation"]
+    check(
+        "post_items captures the program and stops before remote_post",
+        captured_ops and remote_calls == [] and not note_r,
+        (len(captured_ops), remote_calls, note_r),
+    )
+
+    def cancelling_get_pp(j, name):
+        inst = orig_get_pp(j, name)
+        if inst is not None and not isinstance(inst, Exception):
+            inst.pre_processing_dialog = lambda: False
+        return inst
+
+    Processor.PostProcessorFactory.get_post_processor = cancelling_get_pp
+    try:
+        items_c, _, note_c = trace.post_items(job)
+        tr_c = data.trace_job(job)
+    finally:
+        Processor.PostProcessorFactory.get_post_processor = orig_get_pp
+    check(
+        "a post whose own dialog is cancelled: the sheet falls back to the document's toolpaths and says why",
+        items_c is None and "stopped" in note_c and tr_c.note == note_c and tr_c.operations,
+        (note_c, len(tr_c.operations)),
+    )
 
     # --- missing postprocessor returns CAMError fallback ---
     m_missing = common.machine()
@@ -472,6 +571,12 @@ def job_tests():
     job.Machine = m_missing.name
     items_m, _, note_m = trace.post_items(job)
     check("missing postprocessor returns None with load note", items_m is None and "could not be loaded" in note_m, note_m)
+    tr_m = data.trace_job(job)
+    check(
+        "the document fallback times rapids by the machine's axis speeds when its tools have none",
+        tr_m.note and tr_m.operations and not any(e["stats"].no_rapid_rate for e in tr_m.operations) and all(e["stats"].rapid_time > 0 for e in tr_m.operations),
+        [(e["op"].Label, e["stats"].no_rapid_rate) for e in tr_m.operations],
+    )
     FreeCAD.closeDocument(doc.Name)
 
     # --- a job that cannot be posted, and legacy WrapperPost tilted refusal ---

@@ -181,6 +181,19 @@ def section(settings_or_sections, key):
     return None
 
 
+MAX_TOOL_CHANGE_TIME = 3600  # seconds, as the preferences page allows
+
+
+def _flag(s, key, default, strict, name):
+    """s[key] as a boolean: a JSON true or false, else default (an error when strict)."""
+    value = s.get(key, default)
+    if isinstance(value, bool):
+        return value
+    if strict:
+        raise ValueError("%s must be true or false" % name)
+    return default
+
+
 def _coerce_value(default, value, strict, name):
     """Validate or coerce value to match default's type."""
     if isinstance(default, bool):
@@ -241,9 +254,9 @@ def merged(stored, strict=False):
                 if strict:
                     raise ValueError("units must be 'program', 'inch', or 'mm'")
                 continue
-            if k == "tool_change_time" and val < 0:
+            if k == "tool_change_time" and not (0 <= val <= MAX_TOOL_CHANGE_TIME):
                 if strict:
-                    raise ValueError("tool_change_time must not be negative")
+                    raise ValueError("tool_change_time must be 0 to %d seconds" % MAX_TOOL_CHANGE_TIME)
                 continue
             out[k] = val
     if "job_fields" in stored:
@@ -299,7 +312,11 @@ def merged(stored, strict=False):
                 if strict:
                     raise ValueError("each section must be an object")
                 continue
-            if s.get("key") not in known:
+            if not isinstance(s.get("key"), str):
+                if strict:
+                    raise ValueError("each section needs a key")
+                continue
+            if s["key"] not in known:
                 continue
             b = known.pop(s["key"])
             title = s.get("title", b["title"])
@@ -307,7 +324,7 @@ def merged(stored, strict=False):
                 if strict:
                     raise ValueError("section %r title must be a string" % b["key"])
                 title = b["title"]
-            m = {"key": b["key"], "title": title, "show": bool(s.get("show", b["show"]))}
+            m = {"key": b["key"], "title": title, "show": _flag(s, "show", b["show"], strict, "section %r show" % b["key"])}
             if "fields" in b:
                 raw_fields = s.get("fields")
                 if raw_fields is not None and not isinstance(raw_fields, list):
@@ -325,8 +342,8 @@ def merged(stored, strict=False):
                         if strict:
                             raise ValueError("field %r label must be a string" % fkey)
                         flabel = fkey
-                    entry = {"key": fkey, "label": flabel, "show": bool(f.get("show", True))}
-                    if f.get("custom_label"):
+                    entry = {"key": fkey, "label": flabel, "show": _flag(f, "show", True, strict, "field %r show" % fkey)}
+                    if _flag(f, "custom_label", False, strict, "field %r custom_label" % fkey):
                         entry["custom_label"] = True
                     fields.append(entry)
                 for f in b["fields"]:

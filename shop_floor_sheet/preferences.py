@@ -497,7 +497,7 @@ class SettingsWidget:
             f["label"] = item.text(1)
             if f["key"].startswith(config.JOB_FIELD):
                 jf_key = f["key"][len(config.JOB_FIELD):]
-                jf_label = next((jf["label"] for jf in self.settings["job_fields"] if jf["key"] == jf_key), None)
+                jf_label = self._job_field_label(jf_key)
                 if jf_label is not None and f["label"] != jf_label:
                     f["custom_label"] = True
                 else:
@@ -571,6 +571,15 @@ class SettingsWidget:
         kind.setCurrentIndex(1 if f.get("kind") == "text" else 0)
         t.setCellWidget(r, 1, kind)
         t.setItem(r, 2, QtGui.QTableWidgetItem(f.get("default", "")))
+
+    def _job_field_label(self, key):
+        """The label of job field key as the Job fields tab has it now, edits included."""
+        t = self.job_fields
+        for r in range(t.rowCount()):
+            it = t.item(r, 0)
+            if it is not None and it.data(QtCore.Qt.UserRole) == key:
+                return it.text().strip()
+        return next((jf["label"] for jf in self.settings["job_fields"] if jf["key"] == key), None)
 
     def _collect_job_fields(self, keep_empty=False):
         t = self.job_fields
@@ -703,8 +712,10 @@ class SettingsWidget:
     def export_settings(self):
         path, _ = QtGui.QFileDialog.getSaveFileName(self.dialog, TITLE, "shop-floor-setup-sheet.json", "Settings (*.json)")
         if path:
+            settings = self.collect()
+            self._show_fields()  # collect() may drop a removed job field from the Job section
             try:
-                config.export_file(self.collect(), path)
+                config.export_file(settings, path)
             except OSError as e:
                 QtGui.QMessageBox.warning(self.dialog, TITLE, "Could not write %s: %s" % (path, e))
 

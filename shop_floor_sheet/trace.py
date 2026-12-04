@@ -34,10 +34,22 @@ class Trace:
         self.machine = None
         self.tool_changes = 0  # M6 tool-change events in the posted program
         self.dwell = 0.0  # G4 dwell outside operations (spindle wait, coolant delay)
+        self.untimed_dwell = False  # a G4 in a post's literal text block: not timed
 
     @property
     def time(self):
         return sum(e["stats"].time for e in self.operations) + self.dwell
+
+
+MAX_PECKS = 1000  # a G83 with more pecks is timed as one plunge and marked incomplete
+M6_WORD = re.compile(r"(?<![A-Z0-9.])M0*6(?![0-9.])")  # M6, M06, M06T1; not M60 or M16
+G4_WORD = re.compile(r"(?<![A-Z0-9.])G0*4(?![0-9.])")  # G4, G04; not G40 or G43
+
+
+def _suppressed(command):
+    """A tool change the machine's tool-change format leaves out (written as a comment)."""
+    annotations = getattr(command, "Annotations", None) or {}
+    return annotations.get("tool_change_format") == "no_tool_change"
 
 
 def fixture_word(command):
@@ -215,23 +227,20 @@ def _cycle(st, pos, params, name, feed, rates, retract, z0):
     if r is not None and z is not None:
         depth = abs(r - z)
         q = float(params["Q"]) if params.get("Q") is not None else 0.0
-        if name == "G83" and q > 0 and r > z:
+        pecks = math.ceil((r - z) / q) if q > 0 and r > z else 0
+        if name == "G83" and 0 < pecks <= MAX_PECKS:
             # each peck: feed down Q, rapid out to R, rapid back to the last depth. The control's
             # small back-off above that depth (a parameter of its own) is left out.
-            clearance = 0.0
             cur = r
-            while cur > z + 1e-12:
-                nxt = max(cur - q, z)
-                if cur < r - 1e-12:
-                    approach = cur + clearance
-                    d_app = abs(r - approach)
+            for i in range(pecks):
+                nxt = z if i == pecks - 1 else max(r - q * (i + 1), z)
+                if i:
+                    d_app = abs(r - cur)
                     st.rapid += d_app
-                    t = _rapid_time([x, y, r], [x, y, approach], rates)
+                    t = _rapid_time([x, y, r], [x, y, cur], rates)
                     st.rapid_time += t or 0.0
                     st.no_rapid_rate = st.no_rapid_rate or (t is None and d_app > 1e-9)
-                    plunge = approach - nxt
-                else:
-                    plunge = cur - nxt
+                plunge = cur - nxt
                 st.cut += plunge
                 if feed > 0:
                     st.cut_time += plunge / feed
@@ -245,7 +254,7 @@ def _cycle(st, pos, params, name, feed, rates, retract, z0):
                 st.no_rapid_rate = st.no_rapid_rate or (t is None and d_ret > 1e-9)
                 cur = nxt
         else:
-            if name == "G83" and r > z:  # a peck cycle without its Q: the pecks are not known
+            if name == "G83" and r > z:  # no Q, or more pecks than are worth timing one by one
                 st.untracked_peck = True
             out = depth if name in FEED_OUT else 0.0
             st.cut += depth + out
@@ -387,8 +396,9 @@ def post_items(job):
         detail = " (%s)" % p if isinstance(p, Exception) else ""
         return None, name, "its post-processor %r could not be loaded%s" % (name, detail)
     snap = []
-    framed = []  # each operation's moves just after they are framed: still one for one with
-    # the operation's own (the post's later steps may merge, split or add moves)
+    captured = []
+    framed = []  # (operation, its moves) just after they are framed: still one for one with the
+    # operation's own (the post's later steps may merge, split or add moves)
     if machine is not None:
         class _Captured(Exception):
             pass
@@ -398,6 +408,7 @@ def post_items(job):
 
         def capture(postables):
             snap.extend(_snapshot(postables))
+            captured.append(True)
             raise _Captured()
 
         def frames(postables):
@@ -405,7 +416,7 @@ def post_items(job):
             for _, items in result:
                 for item in items:
                     if item.item_type == "operation":
-                        framed.append(list(item.path.Commands) if item.path else [])
+                        framed.append((item.source, list(item.path.Commands) if item.path else []))
             return result
 
         p._optimize_duplicates_doubles = capture
@@ -417,6 +428,8 @@ def post_items(job):
         except Exception as e:
             if not snap:
                 return None, name, "posting it failed: %s" % e
+        if not captured:  # export2() returned early: the post's own dialog was cancelled, say
+            return None, name, "its post-processor %r stopped before writing the program" % name
     else:
         try:
             if isinstance(p, Processor.WrapperPost):
@@ -431,11 +444,22 @@ def post_items(job):
             snap.extend(_snapshot(postables))
         except Exception as e:
             return None, name, "posting it failed: %s" % e
-        framed.extend(it["commands"] for it in snap if it["type"] == "operation")
+        framed.extend((it["source"], it["commands"]) for it in snap if it["type"] == "operation")
+    pair_frames(snap, framed)
+    return snap, name, ""
+
+
+def pair_frames(snap, framed):
+    """Give each operation item in snap its own frame sample from framed, (operation, moves) in
+    the order the post framed them. Matched by operation, not position: an operation the post
+    later splits into other items (a rotary move inside it) leaves its sample unused."""
+    samples = {}
+    for source, commands in framed:
+        samples.setdefault(id(source), []).append(commands)
     for it in snap:
         if it["type"] == "operation":
-            it["framed"] = framed.pop(0) if framed else None
-    return snap, name, ""
+            mine = samples.get(id(it["source"]))
+            it["framed"] = mine.pop(0) if mine else None
 
 
 def rapid_rates(tc, machine=None):
@@ -482,12 +506,14 @@ def walk(items, machine=None, base_op=None):
         if kind != "operation":
             if it["text"]:
                 stripped = re.sub(r"\(.*?\)|;.*$", "", it["text"], flags=re.MULTILINE).upper()
-                tr.tool_changes += len(re.findall(r"\bM0?6\b", stripped))
+                tr.tool_changes += len(M6_WORD.findall(stripped))
+                if G4_WORD.search(stripped):
+                    tr.untimed_dwell = True  # P is seconds or milliseconds, as the control has it
             for c in it["commands"]:
                 name = c.Name.upper()
                 if name in ("G20", "G21"):
                     tr.units = name
-                if name in ("M6", "M06"):
+                if name in ("M6", "M06") and not _suppressed(c):
                     tr.tool_changes += 1
                 if name in ("G4", "G04"):
                     tr.dwell += float(c.Parameters.get("P", 0.0))

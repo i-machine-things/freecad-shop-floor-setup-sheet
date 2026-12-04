@@ -197,7 +197,7 @@ def spindle_text(tc):
     return ("%d rpm %s" % (round(speed), way)).strip()
 
 
-def _document_trace(job):
+def _document_trace(job, machine=None):
     """The program as the document has it, when it cannot be posted: each active operation's
     placed toolpath, under its plane's work offset or the job's first."""
     import Path.Base.Util as PathUtil
@@ -220,7 +220,7 @@ def _document_trace(job):
             if sig != prev_sig:
                 tr.tool_changes += 1
                 prev_sig = sig
-        st, _ = trace.path_stats(path.Commands, trace.rapid_rates(tc, None))
+        st, _ = trace.path_stats(path.Commands, trace.rapid_rates(tc, machine))
         plane = getattr(base, "Workplane", None)
         tr.operations.append(
             {
@@ -283,7 +283,7 @@ def trace_job(job):
     if items is not None:
         tr = trace.walk(items, machine, base_op)
     else:
-        tr = _document_trace(job)
+        tr = _document_trace(job, machine)
         tr.note = note
     tr.post = post
     tr.machine = machine
@@ -525,7 +525,8 @@ def collect(job, settings, job_values=None, pictures=None, tr=None):
         "spindle_max": "%d rpm" % round(max(spindles)) if spindles and max(spindles) else "",
         "cutting_distance": u.length(total.cut),
         "rapid_distance": u.length(total.rapid),
-        "cycle_time": duration(total_time) + (" *" if total.no_feed > 1e-9 or total.no_rapid_rate or total.untracked_peck else ""),
+        "cycle_time": duration(total_time)
+        + (" *" if total.no_feed > 1e-9 or total.no_rapid_rate or total.untracked_peck or getattr(tr, "untimed_dwell", False) else ""),
     }
 
     # --- the job ---
@@ -544,8 +545,10 @@ def collect(job, settings, job_values=None, pictures=None, tr=None):
     }
     for f in settings["job_fields"]:
         jobv[config.JOB_FIELD + f["key"]] = jv.get(f["key"], "")
-    if any("*" in o["cycle_time"] for o in ops):
-        checks.append("* A time marked so leaves out moves it could not time; see above.")
+    if getattr(tr, "untimed_dwell", False):
+        checks.append("A block the post writes as it stands has a dwell (G4) the cycle time leaves out.")
+    if any("*" in o["cycle_time"] for o in ops) or "*" in totals["cycle_time"]:
+        checks.append("* A time marked so leaves out what it could not time; see above.")
 
     # --- the pictures' sizes ---
     pic = settings["pictures"]
