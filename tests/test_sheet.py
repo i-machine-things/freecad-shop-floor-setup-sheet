@@ -134,11 +134,15 @@ def pure():
     import time as _time
 
     started = _time.monotonic()
-    st, _ = trace.path_stats([("G0", {"X": 0.0, "Y": 0.0, "Z": 10.0}), ("G99", {}), ("G83", {"X": 0.0, "Y": 0.0, "R": 10.0, "Z": 0.0, "Q": 1e-16, "F": 1.0}), ("G80", {})], r)
+    tiny = []
+    for q in (1e-16, 1e-320):  # 10 / 1e-320 is infinity
+        st, _ = trace.path_stats([("G0", {"X": 0.0, "Y": 0.0, "Z": 10.0}), ("G99", {}), ("G83", {"X": 0.0, "Y": 0.0, "R": 10.0, "Z": 0.0, "Q": q, "F": 1.0}), ("G80", {})], r)
+        tiny.append(st.untracked_peck and abs(st.cut - 10) < 1e-9)
     check(
-        "moves: a G83 with a peck too small to count is timed as one plunge, marked incomplete, at once",
-        st.untracked_peck and abs(st.cut - 10) < 1e-9 and _time.monotonic() - started < 1.0,
-        (st.cut, _time.monotonic() - started),
+        "moves: a G83 with a peck too small to count (Q 1e-16, or 1e-320, which overflows) is timed as one plunge, "
+        "marked incomplete, at once",
+        all(tiny) and _time.monotonic() - started < 1.0,
+        (tiny, _time.monotonic() - started),
     )
     check(
         "an M6 is a whole word, also run together with T: M06T1 and M6 T2 count, M60, M16 and a comment do not",
@@ -267,6 +271,18 @@ def pure():
         refused('{"tool_change_time": 1e309}') and refused('{"tool_change_time": 1e308}') and refused('{"tool_change_time": 3601}')
         and refused('{"sections": [{"key": []}]}') and refused('{"sections": [{"key": "tools", "show": "false"}]}')
         and not refused('{"tool_change_time": 30, "sections": [{"key": "tools", "show": false}]}'),
+    )
+    check(
+        "and refuses a picture size or decimals outside the page's own range, and a number too big for a float",
+        refused('{"pictures": {"width": 1e309}}') and refused('{"pictures": {"tool_height": 5000}}')
+        and refused('{"decimals": {"mm": 9}}') and refused('{"tool_change_time": 1%s}' % ("0" * 400)),
+    )
+    huge = config.merged({"trim_zeros": "false", "pictures": {"setup": "false", "width": 1e309, "height": 1e9}, "tool_change_time": int("1" + "0" * 400)})
+    check(
+        "stored: a \"false\" string keeps the default, an infinite or too-large size or allowance the default too",
+        huge["trim_zeros"] is True and huge["pictures"]["setup"] is True and huge["pictures"]["width"] == 480
+        and huge["pictures"]["height"] == 320 and huge["tool_change_time"] == 0.0,
+        (huge["trim_zeros"], huge["pictures"], huge["tool_change_time"]),
     )
     loose = config.merged({"tool_change_time": 1e308, "sections": [{"key": []}, {"key": "tools", "show": "false"}]})
     check(

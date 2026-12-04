@@ -181,7 +181,29 @@ def section(settings_or_sections, key):
     return None
 
 
-MAX_TOOL_CHANGE_TIME = 3600  # seconds, as the preferences page allows
+# the numbers' ranges, as the preferences page's spin boxes allow them
+RANGES = {
+    "decimals.inch": (0, 6),
+    "decimals.mm": (0, 6),
+    "pictures.width": (100, 4000),
+    "pictures.height": (100, 4000),
+    "pictures.tool_width": (16, 1000),
+    "pictures.tool_height": (16, 1000),
+    "tool_change_time": (0, 3600),  # seconds
+}
+
+
+def _in_range(name, value, strict):
+    """Whether value lies in name's range (always, for a name without one); when strict, an
+    error instead of False."""
+    if name not in RANGES:
+        return True
+    low, high = RANGES[name]
+    if low <= value <= high:  # False for NaN too
+        return True
+    if strict:
+        raise ValueError("%s must be %g to %g" % (name, low, high))
+    return False
 
 
 def _flag(s, key, default, strict, name):
@@ -197,16 +219,18 @@ def _flag(s, key, default, strict, name):
 def _coerce_value(default, value, strict, name):
     """Validate or coerce value to match default's type."""
     if isinstance(default, bool):
-        if strict and not isinstance(value, bool):
+        if isinstance(value, bool):
+            return value
+        if strict:
             raise ValueError("%s must be a boolean" % name)
-        return bool(value)
+        return default  # "false" is not False: keep the default rather than guess
     if isinstance(default, int):
         if isinstance(value, bool) or not isinstance(value, int):
             if strict:
                 raise ValueError("%s must be an integer" % name)
             try:
                 return int(value)
-            except (TypeError, ValueError):
+            except (TypeError, ValueError, OverflowError):  # int(inf) overflows
                 return default
         return value
     if isinstance(default, float):
@@ -215,9 +239,14 @@ def _coerce_value(default, value, strict, name):
                 raise ValueError("%s must be a number" % name)
             try:
                 return float(value)
-            except (TypeError, ValueError):
+            except (TypeError, ValueError, OverflowError):
                 return default
-        return float(value)
+        try:
+            return float(value)
+        except OverflowError:  # an integer of more than 308 digits
+            if strict:
+                raise ValueError("%s is out of range" % name)
+            return default
     if isinstance(default, str):
         if not isinstance(value, str):
             if strict:
@@ -247,16 +276,17 @@ def merged(stored, strict=False):
                 continue
             for dk, dv in v.items():
                 if dk in out[k]:
-                    out[k][dk] = _coerce_value(out[k][dk], dv, strict, "%s.%s" % (k, dk))
+                    name = "%s.%s" % (k, dk)
+                    val = _coerce_value(out[k][dk], dv, strict, name)
+                    if _in_range(name, val, strict):
+                        out[k][dk] = val
         elif k in out:
             val = _coerce_value(out[k], v, strict, k)
             if k == "units" and val not in ("program", "inch", "mm"):
                 if strict:
                     raise ValueError("units must be 'program', 'inch', or 'mm'")
                 continue
-            if k == "tool_change_time" and not (0 <= val <= MAX_TOOL_CHANGE_TIME):
-                if strict:
-                    raise ValueError("tool_change_time must be 0 to %d seconds" % MAX_TOOL_CHANGE_TIME)
+            if not _in_range(k, val, strict):
                 continue
             out[k] = val
     if "job_fields" in stored:

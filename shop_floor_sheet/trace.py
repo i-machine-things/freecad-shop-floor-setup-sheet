@@ -227,8 +227,9 @@ def _cycle(st, pos, params, name, feed, rates, retract, z0):
     if r is not None and z is not None:
         depth = abs(r - z)
         q = float(params["Q"]) if params.get("Q") is not None else 0.0
-        pecks = math.ceil((r - z) / q) if q > 0 and r > z else 0
-        if name == "G83" and 0 < pecks <= MAX_PECKS:
+        ratio = (r - z) / q if q > 0 and r > z else 0.0  # inf for a Q next to nothing
+        pecks = math.ceil(ratio) if ratio <= MAX_PECKS else 0  # ceil(inf) would raise
+        if name == "G83" and pecks > 0:
             # each peck: feed down Q, rapid out to R, rapid back to the last depth. The control's
             # small back-off above that depth (a parameter of its own) is left out.
             cur = r

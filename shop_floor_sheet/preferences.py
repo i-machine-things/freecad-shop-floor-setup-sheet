@@ -149,7 +149,7 @@ class SettingsWidget:
         self.dec_inch = QtGui.QSpinBox()
         self.dec_mm = QtGui.QSpinBox()
         for s in (self.dec_inch, self.dec_mm):
-            s.setRange(0, 6)
+            s.setRange(*config.RANGES["decimals.mm"])
         dec.addWidget(QtGui.QLabel("inch"))
         dec.addWidget(self.dec_inch)
         dec.addWidget(QtGui.QLabel("mm"))
@@ -163,7 +163,7 @@ class SettingsWidget:
         f.addRow("", self.hide_empty)
         self.used_only = QtGui.QCheckBox("List only the tools the program uses")
         f.addRow("Tools", self.used_only)
-        self.pic_setup, self.setup_size = self._picture_row(f, "Setup picture", "sfssPicSetup", 100, 4000)
+        self.pic_setup, self.setup_size = self._picture_row(f, "Setup picture", "sfssPicSetup", *config.RANGES["pictures.width"])
         self.pic_setup.setToolTip("The part on its stock, with the job's work planes. Made at twice this size, to print sharp.")
         self.gnomons = QtGui.QCheckBox("Show each work offset's axes in it, labelled with its number (G54, G55…)")
         self.gnomons.setObjectName("sfssGnomons")
@@ -173,13 +173,13 @@ class SettingsWidget:
             "In place of the work planes' own axes."
         )
         f.addRow("", self.gnomons)
-        self.pic_tools, self.tool_size = self._picture_row(f, "Tool pictures", "sfssPicTools", 16, 1000)
+        self.pic_tools, self.tool_size = self._picture_row(f, "Tool pictures", "sfssPicTools", *config.RANGES["pictures.tool_width"])
         self.tool_size.lock.setToolTip(
             "Ticked: the width and height change together, and each tool's picture keeps its own\n"
             "proportions in this box. Unticked: the picture is stretched to the box."
         )
         self.tc_time = QtGui.QDoubleSpinBox()
-        self.tc_time.setRange(0, 3600)
+        self.tc_time.setRange(*config.RANGES["tool_change_time"])
         self.tc_time.setDecimals(1)
         self.tc_time.setSuffix(" s")
         self.tc_time.setToolTip("Added to the estimated cycle time for each tool change.")
