@@ -191,6 +191,45 @@ def main():
         "on %s, off %s" % (on, off),
     )
     check("and the 3D view's scene is as it was", scene.getNumChildren() == children, "%d / %d" % (scene.getNumChildren(), children))
+
+    # --- the setup picture stands on the work plane the program starts on, its Z up ---
+    class Recording:  # the 3D view, noting the camera each picture is taken with
+        def __init__(self, view):
+            self._view, self.taken = view, []
+
+        def __getattr__(self, name):
+            return getattr(self._view, name)
+
+        def saveImage(self, *args):
+            self.taken.append(FreeCAD.Rotation(self._view.getCameraOrientation()))
+            return self._view.saveImage(*args)
+
+    camera_before = FreeCAD.Rotation(view.getCameraOrientation())
+    rec = Recording(view)
+    real_view, pics._view = pics._view, lambda gdoc: rec
+    first = job.Operations.Group[0]
+    kept_plane = first.Workplane
+    try:
+        pics.setup_picture(job, 480, 320)
+        first.Workplane = plane  # its Z is the document's +X
+        doc.recompute()
+        on_side = pics.setup_picture(job, 480, 320)
+        with open(os.path.join(OUT, "setup-on-side-plane.png"), "wb") as f:
+            f.write(base64.b64decode(on_side.split("base64,")[1]))
+        flipped = [round(v, 6) for v in first.Placement.Rotation.multVec(FreeCAD.Vector(0, 0, 1))]
+    finally:
+        pics._view = real_view
+        first.Workplane = kept_plane
+        doc.recompute()
+    up = [r.inverted().multVec(z) for r, z in zip(rec.taken, (FreeCAD.Vector(0, 0, 1), plane.Placement.Rotation.multVec(FreeCAD.Vector(0, 0, 1))))]
+    check(
+        "the setup picture is FreeCAD's isometric view of the first operation's work plane: its Z straight up the "
+        "picture (on no plane, the document's Z; on the Side plane, the document's +X)",
+        len(up) == 2 and all(abs(u.x) < 1e-6 and u.y > 0.8 for u in up) and flipped == [1, 0, 0]
+        and not rec.taken[0].isSame(rec.taken[1], 1e-6),
+        "%s %s" % (up, flipped),
+    )
+    check("and the view's camera is put back", FreeCAD.Rotation(view.getCameraOrientation()).isSame(camera_before, 1e-9))
     check("and the sheet shows them", "PN-GUI-1" in text and "Indicate the back edge." in text)
     doc.undo()
     check("saving them is one step to undo", not data.job_field_values(job, config.load())["part_number"])

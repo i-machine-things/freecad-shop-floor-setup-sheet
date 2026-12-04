@@ -1,6 +1,7 @@
 # SPDX-License-Identifier: LGPL-2.1-or-later
 """The sheet's pictures, made in FreeCAD's window: the setup (the part, its stock and the job's
-work planes, seen from the isometric view) and each tool's own picture."""
+work planes, seen from the isometric view of the work plane the program starts on, its Z up) and
+each tool's own picture."""
 
 import os
 import tempfile
@@ -145,6 +146,20 @@ def _gnomon_length(job):
     return max(5.0, Part.makeCompound(shapes).BoundBox.DiagonalLength * 0.15)
 
 
+def setup_rotation(job):
+    """Which way the setup sits on the machine: the rotation of the work plane the program
+    starts on, FreeCAD's frame of the job's first active operation (its Placement, which
+    follows its Workplane); none for an operation on no plane."""
+    import Path.Dressup.Utils as PathDressup
+
+    for op in job.Operations.Group:
+        if not getattr(op, "Active", True) or not hasattr(op, "Path"):
+            continue
+        placement = getattr(PathDressup.baseOp(op), "Placement", None)
+        return FreeCAD.Rotation(placement.Rotation) if placement is not None else FreeCAD.Rotation()
+    return FreeCAD.Rotation()
+
+
 def setup_picture(job, width=900, height=600, frames=None, scale=1):
     """The setup as a data: URI; "" if there is no 3D view to make it in. frames: the work
     offsets to show (data.work_offset_frames), with their axes and numbers, instead of the work
@@ -191,6 +206,9 @@ def setup_picture(job, width=900, height=600, frames=None, scale=1):
         if animated:
             view.setAnimationEnabled(False)
         view.viewIsometric()
+        turn = setup_rotation(job)
+        if not turn.isIdentity():  # FreeCAD's isometric view, of the work plane: its Z up
+            view.setCameraOrientation(turn.multiply(FreeCAD.Rotation(view.getCameraOrientation())))
         view.fitAll()
         FreeCADGui.updateGui()
         view.saveImage(path, int(width), int(height), "White")

@@ -28,12 +28,14 @@ The sheet is made from the job's program as the job's own post-processor writes 
 before the post writes it out. So it says what the program does, whatever the post and whatever
 add-ons change the posting:
 
-- **Job**: program number (as set for the machine's post), job, document, machine, units, date,
-  and your own fields.
+- **Job**: program number (as the post writes it: the machine's, or the job's own override),
+  job, document, machine, units, date, and your own fields.
 - **Setup**: the WCS (with [CAM WCS](https://github.com/i-machine-things/freecad-cam-wcs), the
   job's WCS; else the document's origin), the work offsets, the stock's size and corners from
-  program zero, and a picture of the part on its stock. In the picture, each work offset's axes
-  (X red, Y green, Z blue) at its X0 Y0 Z0, labelled with its number at the tip of its Z. Where
+  program zero, and a picture of the part on its stock, as it sits on the machine: FreeCAD's
+  isometric view of the work plane the program starts on, that plane's Z up. In the picture,
+  each work offset's axes (X red, Y green, Z blue) at its X0 Y0 Z0, labelled with its number at
+  the tip of its Z. Where
   each zero is and which way its axes point are worked out from the program: the moves of the
   operations cut under that work offset, matched to the same moves on the part.
 - **Work offsets**: each work offset and rotary position the program cuts at, its work plane,
@@ -46,7 +48,7 @@ add-ons change the posting:
   feed, Z range and time.
 - **Notes**: your paragraph fields (Notes, Workholding…).
 - **Checks**: what the sheet found wrong: a feed of 0, rapids with no rate to time them by, a tool
-  number given twice, a job it could not post.
+  number given twice, a dwell it could not time, a job it could not post.
 - **Sign-off**: boxes with a name and a date line (Programmed by, Set up by, First part
   checked by).
 
@@ -83,7 +85,8 @@ pages.
 - **Template**: the built-in layout, or your own (below).
 
 **Export…** and **Import…** take the settings to another computer; **Restore defaults** starts
-again.
+again. A file with a setting the page could not hold (a size or time out of its range, a field
+without a label) is refused with a warning, and the settings stay as they were.
 
 ## Your own layout
 
@@ -130,12 +133,20 @@ the built-in template, or add them to yours.
 ## Limits
 
 - Cycle times are estimates: the feeds as programmed, rapids at the tool controller's rapid rates
-  or, if those are 0, the machine definition's axis speeds; no acceleration, the pecks of a
-  peck-drilling cycle not counted, tool changes at the time you set. A time the sheet could not
-  work out in full is marked `*`, with the reason under Checks.
-- A job with no machine is read from the toolpaths of the older posting (no index positions), and
-  a job that cannot be posted at all from its toolpaths in the document; the sheet says so.
-- The setup picture is made in FreeCAD's 3D view: the view is turned and put back as it was.
+  or, if those are 0, the machine definition's axis speeds; no acceleration; each peck of a G83
+  cycle out to R and back (not the control's own small back-off); and the time you set for each
+  tool change the program makes (T1, T2, T1 is three; one the machine leaves out is not
+  counted). A dwell (G4) in a block the post writes as it stands is not timed, as its P may be
+  seconds or milliseconds. A time the sheet could not work out in full is marked `*`, with the
+  reason under Checks.
+- A job with no machine is read from the toolpaths of the older posting (no index positions).
+  A job that cannot be posted (its post missing, or stopped by its own dialog) is read from its
+  toolpaths in the document, its tool changes counted from the operations' order; the sheet
+  says so.
+- The setup picture is made in FreeCAD's 3D view: the view is turned and put back as it was. It
+  is FreeCAD's isometric view of the work plane the program starts on (the first operation's),
+  that plane's Z up, so a part flipped or clamped at an angle is seen as it sits on the machine;
+  an operation on no work plane is seen in the document's own axes.
 
 ## Development
 
