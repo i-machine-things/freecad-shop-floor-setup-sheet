@@ -42,8 +42,9 @@ class Trace:
 
 
 MAX_PECKS = 1000  # a G83 with more pecks is timed as one plunge and marked incomplete
-M6_WORD = re.compile(r"(?<![A-Z0-9.])M0*6(?![0-9.])")  # M6, M06, M06T1; not M60 or M16
-G4_WORD = re.compile(r"(?<![A-Z0-9.])G0*4(?![0-9.])")  # G4, G04; not G40 or G43
+# whole G-code words, spaces between words optional (N10G4P10): not part of a longer number
+M6_WORD = re.compile(r"(?<![A-Z])M0*6(?![0-9.])")  # M6, M06, M06T1, N10M6; not M60 or M16
+G4_WORD = re.compile(r"(?<![A-Z])G0*4(?![0-9.])")  # G4, G04, N10G4P10; not G40 or G43
 
 
 def _suppressed(command):
@@ -345,19 +346,20 @@ def _words(text):
                 fixture = "G54.1 P%d" % int(p) if p else "G54.1"
             else:
                 fixture = "G" + g
-        for letter, value in re.findall(r"\b([ABC])\s*([-+]?\d*\.?\d+)", line):
+        for letter, value in re.findall(r"(?<![A-Z])([ABC])\s*([-+]?\d*\.?\d+)", line):  # G0B90. too
             rotary[letter] = float(value)
     return fixture, rotary
 
 
 def _snapshot(postables):
     items = []
-    for section, sublist in postables:
+    for index, (section, sublist) in enumerate(postables):
         for item in sublist:
             commands = list(item.path.Commands) if getattr(item, "path", None) else []
             items.append(
                 {
                     "section": section,
+                    "section_index": index,  # a split program's file: T1, T2, T1 is three
                     "type": item.item_type,
                     "label": item.label,
                     "source": item.source,
@@ -491,8 +493,11 @@ def walk(items, machine=None, base_op=None):
     rotary = {}
     pos = (None, None, None)
     sections = []
+    seen_sections = set()
     for it in items:
-        if it["section"] not in sections:
+        occurrence = it.get("section_index", it["section"])
+        if occurrence not in seen_sections:  # each section as often as the program has it
+            seen_sections.add(occurrence)
             sections.append(it["section"])
         kind = it["type"]
         if kind == "tool_controller":

@@ -729,6 +729,7 @@ class SettingsWidget:
         """Save the settings. A template that cannot be used is not taken: the one saved before
         is kept, and a warning says why. Returns False then."""
         s = self.collect()
+        self._show_fields()  # collect() may drop a removed job field from the Job section
         ok = True
         if s["template"]:
             try:

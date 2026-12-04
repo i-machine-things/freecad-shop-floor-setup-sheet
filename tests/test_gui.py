@@ -378,6 +378,18 @@ def main():
         "Save a copy of the built-in template writes it and picks it; it uses the sizes, so no note",
         os.path.isfile(copy) and sd.custom.isChecked() and sd.template.text() == copy and not sd.template_note.isVisible(),
     )
+    sd.sections.setCurrentRow(keys.index("job"))
+    settle(2)
+    customer = next(r for r in range(sd.job_fields.rowCount()) if sd.job_fields.item(r, 0).data(QtCore.Qt.UserRole) == "customer")
+    sd.job_fields.setCurrentCell(customer, 0)
+    sd._remove_job_field()
+    sd.save()  # Apply: the page stays open
+    shown = [sd.fields.topLevelItem(i).text(0) for i in range(sd.fields.topLevelItemCount())]
+    check(
+        "Apply after removing a job field shows the Job section's fields as saved, so the next edit lands on the right one",
+        len(shown) == len(config.section(sd.settings, "job")["fields"]) and not any("Customer" in t for t in shown),
+        shown,
+    )
     pref.saveSettings()
     sd.dialog.close()
     settle(5)

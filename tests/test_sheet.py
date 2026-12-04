@@ -145,8 +145,10 @@ def pure():
         (tiny, _time.monotonic() - started),
     )
     check(
-        "an M6 is a whole word, also run together with T: M06T1 and M6 T2 count, M60, M16 and a comment do not",
-        len(trace.M6_WORD.findall("M06T1\nM6 T2\nM60\nM16")) == 2 and not trace.G4_WORD.search("G40 G43 H1"),
+        "an M6 is a whole word, spaces optional: M06T1, M6 T2 and N10M6T3 count, M60 and M16 do not; N10G4P10 is a "
+        "dwell, G40 and G43 are not; G0B90. turns B",
+        len(trace.M6_WORD.findall("M06T1\nM6 T2\nM60\nM16\nN10M6T3")) == 3 and not trace.G4_WORD.search("G40 G43 H1")
+        and trace.G4_WORD.search("N10G4P10") and trace._words("G0B90.")[1] == {"B": 90.0},
     )
     import Path as _Path
 
@@ -165,6 +167,8 @@ def pure():
     op_a, op_b = object(), object()
     snap = [{"type": "command", "source": op_a}, {"type": "operation", "source": op_b}, {"type": "operation", "source": op_b}]
     trace.pair_frames(snap, [(op_a, "a"), (op_b, "b1"), (op_b, "b2")])
+    runs = trace.walk([dict(tc_item(), section=name, section_index=i) for i, name in enumerate(["T1", "T2", "T1"])])
+    check("a split program's sections are kept as often as it has them: T1, T2, T1", runs.sections == ["T1", "T2", "T1"], runs.sections)
     check(
         "frame samples pair by operation: one split by its rotary moves leaves its own unused",
         [it.get("framed") for it in snap] == [None, "b1", "b2"],
@@ -531,8 +535,8 @@ def job_tests():
     files = d_split["job"]["gcode_file"].split(", ")
     check(
         "split output: one file per section of the program, named for its section, and numbered after the "
-        "first, as FreeCAD's Post command numbers them",
-        len(tr_split.sections) > 1
+        "first, as FreeCAD's Post command numbers them: T1, T2, T1 again is three files",
+        len(tr_split.sections) == 3
         and files == ["Job-prog-%s%s.nc" % (section, "-%d" % i if i else "") for i, section in enumerate(tr_split.sections)],
         (tr_split.sections, files),
     )
