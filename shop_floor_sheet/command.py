@@ -78,13 +78,23 @@ class MakeDialog:
         buttons.rejected.connect(d.reject)
         settings.clicked.connect(self.edit_settings)
         layout.addWidget(buttons)
-        self.job.currentIndexChanged.connect(lambda *_: self.load_job())
+        self.job.currentIndexChanged.connect(lambda *_: self._job_changed())
+        self.path.textEdited.connect(lambda *_: setattr(self, "_custom_path", True))
+        self.open.toggled.connect(lambda *_: None if self._loading else setattr(self, "_custom_open", True))
         self.editors = {}
+        self._loading = False
+        self._custom_path = False
+        self._custom_open = False
         self.load_job()
 
     @property
     def current(self):
         return self.jobs[self.job.currentIndex()]
+
+    def _job_changed(self):
+        self._custom_path = False
+        self._custom_open = False
+        self.load_job()
 
     def load_job(self):
         from PySide import QtGui
@@ -113,8 +123,14 @@ class MakeDialog:
                 machine = MachineFactory.get_machine(self.current.Machine)
             except Exception:
                 machine = None
-        self.path.setText(sheet.output_path(self.current, self.settings, data.program_number(self.current, machine)))
-        self.open.setChecked(bool(self.settings["output"].get("open", True)))
+        self._loading = True
+        try:
+            if not self._custom_path:
+                self.path.setText(sheet.output_path(self.current, self.settings, data.program_number(self.current, machine)))
+            if not self._custom_open:
+                self.open.setChecked(bool(self.settings["output"].get("open", True)))
+        finally:
+            self._loading = False
 
     def values(self):
         out = {}
@@ -129,6 +145,7 @@ class MakeDialog:
         if path:
             if not path.lower().endswith((".html", ".htm")):
                 path += ".html"
+            self._custom_path = True
             self.path.setText(path)
 
     def edit_settings(self):

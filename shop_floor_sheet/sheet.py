@@ -103,7 +103,7 @@ def output_path(job, settings, program):
     pattern = out.get("name") or "{program} setup sheet"
     try:
         name = pattern.format(**tokens)
-    except (KeyError, IndexError, ValueError):
+    except (AttributeError, KeyError, IndexError, ValueError):
         name = "{program} setup sheet".format(**tokens)
     return os.path.join(folder, _safe(name) + ".html")
 

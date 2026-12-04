@@ -201,6 +201,10 @@ def main():
     dlg = command.MakeDialog(job)
     dlg.dialog.show()
     settle(5)
+    custom_out = os.path.join(OUT, "custom-picked.html")
+    dlg.path.setText(custom_out)
+    dlg._custom_path = True
+    dlg.open.setChecked(False)
     dlg.edit_settings()  # FreeCAD's own preferences, modal: the watchdog looks in and clicks OK
     settle(5)
     check(
@@ -214,6 +218,7 @@ def main():
         PREFERENCES.get("cam_pages"),
     )
     check("OK there saves what was changed on the page", config.load()["shop"]["name"] == "Shop from Preferences", config.load()["shop"])
+    check("user-chosen output path and open checkbox survive Settings closing", dlg.path.text() == custom_out and not dlg.open.isChecked(), (dlg.path.text(), dlg.open.isChecked()))
     dlg.dialog.reject()
 
     # --- the page itself, as FreeCAD makes, loads and saves it ---
@@ -233,10 +238,17 @@ def main():
     linked = linked and size.width.value() == 375
     size.lock.setChecked(False)
     size.width.setValue(700)
+    size.set(480, 320, True)
+    size.width.setValue(120)
+    clamped_ok = (size.width.value(), size.height.value()) == (150, 100)
+    size.set(600, 400, True)
+    size.lock.setChecked(False)
+    size.width.setValue(700)
+    size.height.setValue(250)
     check(
-        "Lock aspect ratio: the setup picture's height follows its width (480×320 to 600 wide: 400), and the "
-        "width its height; unlocked, they are set apart",
-        linked and size.height.value() == 250,
+        "Lock aspect ratio: the setup picture's height follows its width (480×320 to 600 wide: 400), "
+        "keeps ratio at limits (120 -> 150×100), and unlocked they are set apart",
+        linked and clamped_ok and (size.width.value(), size.height.value()) == (700, 250),
         "%d × %d" % (size.width.value(), size.height.value()),
     )
     size.set(600, 400, True)
@@ -250,6 +262,10 @@ def main():
     check("and the same for the tool pictures", ok and (tool.width.value(), tool.height.value()) == (40, 80))
     sd.tabs.setCurrentIndex(1)
     keys = [s["key"] for s in sd.settings["sections"]]
+    sd.sections.setCurrentRow(keys.index("job"))
+    settle(2)
+    job_fields = [f["key"] for f in config.section(sd.settings, "job")["fields"]]
+    sd.fields.topLevelItem(job_fields.index("jf:part_number")).setText(1, "Part ID")
     sd.sections.setCurrentRow(keys.index("operations"))
     settle(5)
     fields = [f["key"] for f in config.section(sd.settings, "operations")["fields"]]
@@ -260,6 +276,13 @@ def main():
     shot(sd.dialog, "settings-sections.png")
     sd.tabs.setCurrentIndex(2)
     sd.add_job_field("Heat lot")
+    sd.job_fields.item(1, 0).setText("")
+    sd.job_fields.setCurrentCell(0, 0)
+    sd._move_job_field(1)
+    move_ok = sd.job_fields.currentRow() == 1 and sd.job_fields.item(0, 0).text() == "" and sd.job_fields.item(1, 0).text() == "Part number"
+    sd._move_job_field(-1)
+    sd.job_fields.item(1, 0).setText("Revision")
+    check("moving job fields keeps blank-labeled rows in place", move_ok)
     settle(5)
     shot(sd.dialog, "settings-job-fields.png")
     sd.tabs.setCurrentIndex(5)
@@ -282,6 +305,13 @@ def main():
         shown and "setup picture" in note and "tool pictures" in note and not sd.template_note.isVisible(),
         note[:120],
     )
+    bad_utf8 = os.path.join(OUT, "bad-utf8.html")
+    open(bad_utf8, "wb").write(b"\xff\xfe<html>")
+    sd.template.setText(bad_utf8)
+    sd.custom.setChecked(True)
+    settle(2)
+    bad_note = sd.template_note.text()
+    check("invalid UTF-8 template shows a read warning instead of raising", "cannot be read" in bad_note, bad_note)
     copy = os.path.join(OUT, "my-template.html")
     sd.copy_template(copy)
     settle(5)
@@ -294,6 +324,8 @@ def main():
     sd.dialog.close()
     settle(5)
     s = config.load()
+    job_sec_fields = {f["key"]: f for f in config.section(s, "job")["fields"]}
+    check("renaming a job field label in Sections survives Apply", job_sec_fields["jf:part_number"]["label"] == "Part ID", job_sec_fields["jf:part_number"])
     ops_fields = {f["key"]: f for f in config.section(s, "operations")["fields"]}
     check(
         "OK saves the picture sizes and locks",

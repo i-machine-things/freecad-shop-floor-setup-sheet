@@ -40,19 +40,39 @@ class LinkedSize:
         if on:
             self.ratio = self.height.value() / max(1, self.width.value())
 
-    def _width_changed(self, value):
+    def _sync(self, source, target, value, to_target, to_source):
         if self._busy or not self.lock.isChecked():
             return
+        other = round(to_target(value))
+        lo, hi = target.minimum(), target.maximum()
         self._busy = True
-        self.height.setValue(round(value * self.ratio))
-        self._busy = False
+        try:
+            if other < lo or other > hi:
+                other = max(lo, min(hi, other))
+                clamped = max(source.minimum(), min(source.maximum(), round(to_source(other))))
+                if clamped != value:
+                    source.setValue(clamped)
+            target.setValue(other)
+        finally:
+            self._busy = False
+
+    def _width_changed(self, value):
+        self._sync(
+            self.width,
+            self.height,
+            value,
+            lambda w: w * self.ratio,
+            lambda h: h / self.ratio if self.ratio else h,
+        )
 
     def _height_changed(self, value):
-        if self._busy or not self.lock.isChecked():
-            return
-        self._busy = True
-        self.width.setValue(round(value / self.ratio) if self.ratio else value)
-        self._busy = False
+        self._sync(
+            self.height,
+            self.width,
+            value,
+            lambda h: h / self.ratio if self.ratio else h,
+            lambda w: w * self.ratio,
+        )
 
 
 def _move(widget, rows, delta):
@@ -475,6 +495,13 @@ class SettingsWidget:
         f["show"] = item.checkState(0) == CHECKED
         if column == 1:
             f["label"] = item.text(1)
+            if f["key"].startswith(config.JOB_FIELD):
+                jf_key = f["key"][len(config.JOB_FIELD):]
+                jf_label = next((jf["label"] for jf in self.settings["job_fields"] if jf["key"] == jf_key), None)
+                if jf_label is not None and f["label"] != jf_label:
+                    f["custom_label"] = True
+                else:
+                    f.pop("custom_label", None)
         elif item.text(0) != self._field_name(sec, f["key"]):
             self.fields.blockSignals(True)
             item.setText(0, self._field_name(sec, f["key"]))  # the field's own name stays
@@ -545,16 +572,16 @@ class SettingsWidget:
         t.setCellWidget(r, 1, kind)
         t.setItem(r, 2, QtGui.QTableWidgetItem(f.get("default", "")))
 
-    def _collect_job_fields(self):
+    def _collect_job_fields(self, keep_empty=False):
         t = self.job_fields
         out, taken = [], set()
         for r in range(t.rowCount()):
-            label = t.item(r, 0).text().strip()
-            if not label:
+            label = t.item(r, 0).text().strip() if t.item(r, 0) else ""
+            if not label and not keep_empty:
                 continue
-            key = t.item(r, 0).data(QtCore.Qt.UserRole) or config.key_for(label, taken)
+            key = (t.item(r, 0).data(QtCore.Qt.UserRole) if t.item(r, 0) else None) or config.key_for(label or "field", taken)
             if key in taken:
-                key = config.key_for(label, taken)
+                key = config.key_for(label or "field", taken)
             taken.add(key)
             out.append(
                 {
@@ -582,12 +609,12 @@ class SettingsWidget:
             self.job_fields.removeRow(r)
 
     def _move_job_field(self, delta):
-        self._collect_job_fields()
         r = self.job_fields.currentRow()
-        rows = self.settings["job_fields"]
         j = r + delta
-        if r < 0 or j < 0 or j >= len(rows):
+        if r < 0 or j < 0 or j >= self.job_fields.rowCount():
             return
+        self._collect_job_fields(keep_empty=True)
+        rows = self.settings["job_fields"]
         rows[r], rows[j] = rows[j], rows[r]
         self._fill_job_fields()
         self.job_fields.setCurrentCell(j, 0)
@@ -636,7 +663,7 @@ class SettingsWidget:
             try:
                 with open(path, encoding="utf-8") as f:
                     missing = sheet.missing_sizes(f.read())
-            except OSError as e:
+            except (OSError, UnicodeDecodeError) as e:
                 missing = []
                 note = "This template cannot be read: %s" % e
             if missing:
@@ -658,7 +685,10 @@ class SettingsWidget:
         if path:
             if not path.lower().endswith((".html", ".htm")):
                 path += ".html"
-            self.copy_template(path)
+            try:
+                self.copy_template(path)
+            except OSError as e:
+                QtGui.QMessageBox.warning(self.dialog, TITLE, "Could not write %s: %s" % (path, e))
 
     def import_settings(self):
         path, _ = QtGui.QFileDialog.getOpenFileName(self.dialog, TITLE, "", "Settings (*.json)")
@@ -673,7 +703,10 @@ class SettingsWidget:
     def export_settings(self):
         path, _ = QtGui.QFileDialog.getSaveFileName(self.dialog, TITLE, "shop-floor-setup-sheet.json", "Settings (*.json)")
         if path:
-            config.export_file(self.collect(), path)
+            try:
+                config.export_file(self.collect(), path)
+            except OSError as e:
+                QtGui.QMessageBox.warning(self.dialog, TITLE, "Could not write %s: %s" % (path, e))
 
     def restore_defaults(self):
         self.settings = config.defaults()
@@ -690,7 +723,7 @@ class SettingsWidget:
             try:
                 with open(s["template"], encoding="utf-8") as f:
                     render.check(f.read())
-            except (OSError, render.TemplateError) as e:
+            except (OSError, UnicodeDecodeError, render.TemplateError) as e:
                 ok = False
                 s["template"] = config.load().get("template", "")
                 QtGui.QMessageBox.warning(

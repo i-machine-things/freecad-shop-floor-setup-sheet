@@ -181,45 +181,161 @@ def section(settings_or_sections, key):
     return None
 
 
-def merged(stored):
+def _coerce_value(default, value, strict, name):
+    """Validate or coerce value to match default's type."""
+    if isinstance(default, bool):
+        if strict and not isinstance(value, bool):
+            raise ValueError("%s must be a boolean" % name)
+        return bool(value)
+    if isinstance(default, int):
+        if isinstance(value, bool) or not isinstance(value, int):
+            if strict:
+                raise ValueError("%s must be an integer" % name)
+            try:
+                return int(value)
+            except (TypeError, ValueError):
+                return default
+        return value
+    if isinstance(default, float):
+        if isinstance(value, bool) or not isinstance(value, (int, float)):
+            if strict:
+                raise ValueError("%s must be a number" % name)
+            try:
+                return float(value)
+            except (TypeError, ValueError):
+                return default
+        return float(value)
+    if isinstance(default, str):
+        if not isinstance(value, str):
+            if strict:
+                raise ValueError("%s must be a string" % name)
+            return default if value is None else str(value)
+        return value
+    return value
+
+
+def merged(stored, strict=False):
     """stored settings (perhaps from an older version, or hand-edited) with anything they
-    lack taken from the defaults; their own order and choices kept."""
+    lack taken from the defaults; their own order and choices kept. When strict is True, raise
+    ValueError on malformed types or missing required fields."""
     base = defaults()
     if not isinstance(stored, dict):
+        if strict:
+            raise ValueError("settings must be a JSON object")
         return base
     out = copy.deepcopy(base)
     for k, v in stored.items():
         if k in ("sections", "job_fields", "signoff"):
             continue
-        if isinstance(v, dict) and isinstance(out.get(k), dict):
-            out[k].update(v)
+        if isinstance(out.get(k), dict):
+            if not isinstance(v, dict):
+                if strict:
+                    raise ValueError("%s must be an object" % k)
+                continue
+            for dk, dv in v.items():
+                if dk in out[k]:
+                    out[k][dk] = _coerce_value(out[k][dk], dv, strict, "%s.%s" % (k, dk))
         elif k in out:
-            out[k] = v
-    if isinstance(stored.get("job_fields"), list):
-        out["job_fields"] = [dict(f) for f in stored["job_fields"] if isinstance(f, dict) and f.get("key")]
-    if isinstance(stored.get("signoff"), list):
-        out["signoff"] = [str(x) for x in stored["signoff"]]
-    sections = []
-    known = {s["key"]: s for s in base["sections"]}
-    for s in stored.get("sections") or []:
-        if not isinstance(s, dict) or s.get("key") not in known:
-            continue
-        b = known.pop(s["key"])
-        m = {"key": b["key"], "title": s.get("title", b["title"]), "show": bool(s.get("show", b["show"]))}
-        if "fields" in b:
-            fields, seen = [], set()
-            for f in s.get("fields") or []:
-                if not isinstance(f, dict) or not f.get("key") or f["key"] in seen:
+            val = _coerce_value(out[k], v, strict, k)
+            if k == "units" and val not in ("program", "inch", "mm"):
+                if strict:
+                    raise ValueError("units must be 'program', 'inch', or 'mm'")
+                continue
+            if k == "tool_change_time" and val < 0:
+                if strict:
+                    raise ValueError("tool_change_time must not be negative")
+                continue
+            out[k] = val
+    if "job_fields" in stored:
+        raw_jf = stored["job_fields"]
+        if not isinstance(raw_jf, list):
+            if strict:
+                raise ValueError("job_fields must be a list")
+        else:
+            jf_out, seen_jf = [], set()
+            for f in raw_jf:
+                key = f.get("key") if isinstance(f, dict) else None
+                label = f.get("label") if isinstance(f, dict) else None
+                if not isinstance(key, str) or not key.strip() or not isinstance(label, str) or not label.strip():
+                    if strict:
+                        raise ValueError("each job field must be an object with 'key' and 'label'")
                     continue
-                seen.add(f["key"])
-                fields.append({"key": f["key"], "label": f.get("label", f["key"]), "show": bool(f.get("show", True))})
-            for f in b["fields"]:
-                if f["key"] not in seen and not f["key"].startswith(JOB_FIELD):
-                    fields.append(dict(f))  # a field this version adds
-            m["fields"] = fields
-        sections.append(m)
-    sections.extend(known.values())  # sections this version adds
-    out["sections"] = sections
+                if key in seen_jf:
+                    continue
+                seen_jf.add(key)
+                kind = f.get("kind", "line")
+                if kind not in ("line", "text"):
+                    if strict:
+                        raise ValueError("job field %r has invalid kind %r" % (key, kind))
+                    kind = "line"
+                default = f.get("default", "")
+                if default is None:
+                    default = ""
+                elif not isinstance(default, str):
+                    if strict:
+                        raise ValueError("job field %r default must be a string" % key)
+                    default = str(default)
+                jf_out.append({"key": key, "label": label, "kind": kind, "default": default})
+            out["job_fields"] = jf_out
+    if "signoff" in stored:
+        raw_so = stored["signoff"]
+        if not isinstance(raw_so, list):
+            if strict:
+                raise ValueError("signoff must be a list")
+        else:
+            if strict and any(not isinstance(x, str) for x in raw_so):
+                raise ValueError("signoff entries must be strings")
+            out["signoff"] = [str(x) for x in raw_so if x is not None]
+    raw_secs = stored.get("sections")
+    if "sections" in stored and not isinstance(raw_secs, list):
+        if strict:
+            raise ValueError("sections must be a list")
+        raw_secs = None
+    if raw_secs is not None:
+        sections = []
+        known = {s["key"]: s for s in base["sections"]}
+        for s in raw_secs:
+            if not isinstance(s, dict):
+                if strict:
+                    raise ValueError("each section must be an object")
+                continue
+            if s.get("key") not in known:
+                continue
+            b = known.pop(s["key"])
+            title = s.get("title", b["title"])
+            if not isinstance(title, str):
+                if strict:
+                    raise ValueError("section %r title must be a string" % b["key"])
+                title = b["title"]
+            m = {"key": b["key"], "title": title, "show": bool(s.get("show", b["show"]))}
+            if "fields" in b:
+                raw_fields = s.get("fields")
+                if raw_fields is not None and not isinstance(raw_fields, list):
+                    if strict:
+                        raise ValueError("section %r fields must be a list" % b["key"])
+                    raw_fields = []
+                fields, seen = [], set()
+                for f in raw_fields or []:
+                    fkey = f.get("key") if isinstance(f, dict) else None
+                    if not isinstance(fkey, str) or not fkey or fkey in seen:
+                        continue
+                    seen.add(fkey)
+                    flabel = f.get("label", fkey)
+                    if not isinstance(flabel, str):
+                        if strict:
+                            raise ValueError("field %r label must be a string" % fkey)
+                        flabel = fkey
+                    entry = {"key": fkey, "label": flabel, "show": bool(f.get("show", True))}
+                    if f.get("custom_label"):
+                        entry["custom_label"] = True
+                    fields.append(entry)
+                for f in b["fields"]:
+                    if f["key"] not in seen and not f["key"].startswith(JOB_FIELD):
+                        fields.append(dict(f))  # a field this version adds
+                m["fields"] = fields
+            sections.append(m)
+        sections.extend(known.values())  # sections this version adds
+        out["sections"] = sections
     sync_job_fields(out)
     return out
 
@@ -227,6 +343,8 @@ def merged(stored):
 def sync_job_fields(settings):
     """The Job section lists every "line" job field once, and nothing for a field removed."""
     job = section(settings, "job")
+    if job is None or "fields" not in job:
+        return
     lines = {JOB_FIELD + f["key"]: f for f in settings["job_fields"] if f.get("kind", "line") == "line"}
     fields = [f for f in job["fields"] if not f["key"].startswith(JOB_FIELD) or f["key"] in lines]
     have = {f["key"] for f in fields}
@@ -234,7 +352,7 @@ def sync_job_fields(settings):
         if key not in have:
             fields.append({"key": key, "label": f["label"], "show": True})
     for f in fields:
-        if f["key"] in lines:
+        if f["key"] in lines and not f.get("custom_label"):
             f["label"] = lines[f["key"]]["label"]
     job["fields"] = fields
 
@@ -251,7 +369,7 @@ def load():
         return defaults()
     try:
         return merged(json.loads(text))
-    except ValueError:
+    except (TypeError, ValueError):
         return defaults()
 
 
@@ -267,7 +385,7 @@ def export_file(settings, path):
 
 def import_file(path):
     with open(path, encoding="utf-8") as f:
-        return merged(json.load(f))
+        return merged(json.load(f), strict=True)
 
 
 def key_for(label, taken):
