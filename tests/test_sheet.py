@@ -25,12 +25,41 @@ def check(name, ok, detail=""):
     print("%s %s %s" % ("PASS" if ok else "FAIL", name, detail), flush=True)
 
 
+VOID_TAGS = {"area", "base", "br", "col", "embed", "hr", "img", "input", "link", "meta", "param", "source", "track", "wbr"}
+
+
 def wellformed(text):
     class P(html.parser.HTMLParser):
-        pass
+        def __init__(self):
+            super().__init__()
+            self.stack = []
+            self.seen = set()
+            self.error = False
 
-    P().feed(text)
-    return text.lstrip().lower().startswith("<!doctype html") and "</html>" in text
+        def handle_starttag(self, tag, attrs):
+            t = tag.lower()
+            self.seen.add(t)
+            if t not in VOID_TAGS:
+                self.stack.append(t)
+
+        def handle_endtag(self, tag):
+            t = tag.lower()
+            if t in VOID_TAGS:
+                return
+            if not self.stack or self.stack[-1] != t:
+                self.error = True
+            else:
+                self.stack.pop()
+
+    p = P()
+    p.feed(text)
+    p.close()
+    return (
+        not p.error
+        and not p.stack
+        and {"html", "head", "body"}.issubset(p.seen)
+        and text.lstrip().lower().startswith("<!doctype html")
+    )
 
 
 def section_order(text):
@@ -63,6 +92,8 @@ def pure():
     )
     st, _ = trace.path_stats([("G0", {"X": 10.0, "Y": 0.0, "Z": 0.0}), ("G2", {"X": 10.0, "Y": 0.0, "I": -10.0, "J": 0.0, "Z": -3.0, "F": 1.0})], r)
     check("moves: a full helix of radius 10 down 3", abs(st.cut - math.hypot(20 * math.pi, 3)) < 1e-9, st.cut)
+    st, _ = trace.path_stats([("G0", {"X": 10.0, "Y": 0.0}), ("G2", {"X": 10.0, "Y": 0.0, "I": -10.0, "J": 0.0, "F": 1.0})], r)
+    check("moves: planar arc before Z is known", abs(st.cut - 20 * math.pi) < 1e-9, st.cut)
     st, end = trace.path_stats(
         [("G0", {"X": 0.0, "Y": 0.0, "Z": 10.0}), ("G98", {}), ("G81", {"X": 5.0, "Y": 0.0, "Z": -5.0, "R": 2.0, "F": 1.0}), ("G81", {"X": 15.0, "Y": 0.0, "Z": -5.0, "R": 2.0, "F": 1.0}), ("G80", {})], r
     )
@@ -71,6 +102,34 @@ def pure():
         abs(st.cut - 14) < 1e-9 and abs(st.rapid - 61) < 1e-9 and end == (15.0, 0.0, 10.0) and st.zmin == -5,
         "%s %s %s" % (st.cut, st.rapid, end),
     )
+    st, _ = trace.path_stats([("G0", {"X": 0.0, "Y": 0.0, "Z": 0.0}), ("G99", {}), ("G83", {"X": 0.0, "Y": 0.0, "R": 0.0, "Z": -9.0, "Q": 3.0, "F": 1.0}), ("G80", {})], r)
+    check(
+        "moves: G83 to 9 deep in pecks of 3: 9 fed, out to R after each peck (3 + 6 + 9) and back down to 3 and 6",
+        abs(st.cut - 9) < 1e-9 and abs(st.rapid - 27) < 1e-9 and not st.untracked_peck,
+        (st.rapid, st.cut),
+    )
+    st, _ = trace.path_stats([("G0", {"X": 0.0, "Y": 0.0, "Z": 0.0}), ("G99", {}), ("G73", {"X": 0.0, "Y": 0.0, "R": 0.0, "Z": -9.0, "Q": 3.0, "F": 1.0}), ("G80", {})], r)
+    check(
+        "moves: G73 chip breaking times as one plunge (its back-offs are a fraction of a millimetre)",
+        not st.untracked_peck and abs(st.cut - 9) < 1e-9,
+        (st.cut, st.untracked_peck),
+    )
+    st, _ = trace.path_stats([("G0", {"X": 0.0, "Y": 0.0, "Z": 0.0}), ("G99", {}), ("G83", {"X": 0.0, "Y": 0.0, "R": 0.0, "Z": -9.0, "F": 1.0}), ("G80", {})], r)
+    check("moves: a G83 without Q marks its time incomplete", st.untracked_peck)
+    st, _ = trace.path_stats([("G0", {"X": 0.0, "Y": 0.0, "Z": 2.0}), ("G99", {}), ("G81", {"X": 0.0, "Y": 0.0, "R": 2.0, "Z": -5.0, "F": 1.0}), ("G80", {})], {"X": 10.0, "Y": 10.0})
+    check("moves: canned cycle retract without Z rapid rate marks estimate incomplete", st.no_rapid_rate)
+    st, _ = trace.path_stats([("G0", {"X": 0.0, "Y": 0.0, "Z": 10.0}), ("G98", {}), ("G81", {"X": 0.0, "Y": 0.0, "R": 2.0, "Z": 2.0, "F": 1.0}), ("G80", {})], {"X": 10.0, "Y": 10.0})
+    check("moves: G98 retract without Z rapid rate marks estimate incomplete", st.no_rapid_rate)
+    check("extended work offsets keep P number in post text", trace._words("G54.1 P3")[0] == "G54.1 P3" and trace._words("G54.1 P4")[0] == "G54.1 P4")
+    import Path
+    tr_w = trace.walk(
+        [
+            {"section": "all", "type": "tool_controller", "label": "T1", "source": None, "data": {}, "commands": [Path.Command("M6", {"T": 1}), Path.Command("G4", {"P": 2.5})], "text": ""},
+            {"section": "all", "type": "tool_controller", "label": "T2", "source": None, "data": {}, "commands": [Path.Command("M6", {"T": 2})], "text": ""},
+            {"section": "all", "type": "tool_controller", "label": "T1", "source": None, "data": {}, "commands": [Path.Command("M6", {"T": 1})], "text": ""},
+        ]
+    )
+    check("walk counts repeated M6 tool changes and non-op G4 dwell", tr_w.tool_changes == 3 and abs(tr_w.dwell - 2.5) < 1e-9, (tr_w.tool_changes, tr_w.dwell))
 
     import FreeCAD as App
 
@@ -133,6 +192,21 @@ def pure():
     config.sync_job_fields(s)
     keys = [f["key"] for f in config.section(s, "job")["fields"]]
     check("a job field added is listed in the Job section, one removed is gone", "jf:heat" in keys and "jf:customer" not in keys, keys)
+    next(f for f in config.section(s, "job")["fields"] if f["key"] == "jf:part_number").update(label="Part ID", custom_label=True)
+    config.sync_job_fields(s)
+    check("a section label override on a job field is kept across sync", next(f for f in config.section(s, "job")["fields"] if f["key"] == "jf:part_number")["label"] == "Part ID")
+    bad_merged = config.merged({"pictures": None, "job_fields": [{"key": "heat"}]})
+    check("merged rejects null pictures and incomplete job fields", isinstance(bad_merged["pictures"], dict) and not any(f["key"] == "heat" for f in bad_merged["job_fields"]))
+    import tempfile
+    bad_json = os.path.join(OUT, "bad-settings.json")
+    open(bad_json, "w", encoding="utf-8").write('{"job_fields": [{"key": "heat"}]}')
+    try:
+        config.import_file(bad_json)
+        bad_rejected = False
+    except ValueError:
+        bad_rejected = True
+    check("import_file rejects invalid job_fields entry without label", bad_rejected)
+    check("wellformed detects unclosed HTML tags", not wellformed("<!doctype html><html><body><table></body></html>"))
 
 
 def job_tests():
@@ -325,24 +399,112 @@ def job_tests():
     s6["output"].update(folder="fixed", path=os.path.join(OUT, "sheets"), name="{document} {program}")
     p = sheet.output_path(job, s6, "O/1")
     check("in a folder of its own; a name unsafe for a file is made safe", p == os.path.join(OUT, "sheets", "sheet_test O_1.html"), p)
+    s6["output"]["name"] = "{job.name}"
+    p = sheet.output_path(job, s6, "O1")
+    check("attribute lookup in name pattern falls back cleanly", p == os.path.join(OUT, "sheets", "O1 setup sheet.html"), p)
     FreeCAD.closeDocument(doc.Name)
 
-    # --- a program number from the machine ---
+    # --- a program number from the machine, and job override ---
     doc = FreeCAD.newDocument("Numbered")
     job, _, _, _ = common.build(doc, program_number=1001)
     text, d = sheet.make(job, config.defaults(), {})
     check("the program number set for the machine's post heads the sheet: O1001", d["program"] == "O1001" and ">O1001<" in text, d["program"])
+    job.PostProcessorPropertyOverrides = '{"program_number": 2002}'
+    _, d_ov = sheet.make(job, config.defaults(), {})
+    check("job PostProcessorPropertyOverrides overrides machine program number", d_ov["program"] == "O2002", d_ov["program"])
+    job.PostProcessorPropertyOverrides = "{}"
+
+    # --- unused high-RPM tool and repeated tool changes ---
+    unused_tc = common.tc(doc, job, "5mm_Endmill", 7, 10.0, 5.0, 12000)
+    s_unused = config.defaults()
+    s_unused["used_tools_only"] = False
+    s_unused["tool_change_time"] = 30.0
+    _, d_unused = sheet.make(job, s_unused, {})
+    check("unused tool does not inflate program top spindle speed", d_unused["totals"]["spindle_max"] == "8000 rpm", d_unused["totals"]["spindle_max"])
+    job.OrderOutputBy = "Operation"
+    tr_base = data.trace_job(job)
+    s_no_tc = config.defaults()
+    s_no_tc["tool_change_time"] = 0.0
+    _, d_0 = sheet.make(job, s_no_tc, {}, tr=tr_base)
+    _, d_30 = sheet.make(job, s_unused, {}, tr=tr_base)
+    check(
+        "repeated tool calls (T1, T2, T1) count 3 tool changes and add 90s allowance",
+        d_30["totals"]["tool_changes"] == "3"
+        and abs((tr_base.time + 90.0) - (tr_base.time + int(d_30["totals"]["tool_changes"]) * 30.0)) < 1e-9
+        and d_30["totals"]["cycle_time"] == data.duration(tr_base.time + 90.0)
+        and d_0["totals"]["cycle_time"] == data.duration(tr_base.time),
+        (d_30["totals"]["tool_changes"], d_0["totals"]["cycle_time"], d_30["totals"]["cycle_time"]),
+    )
+
+    # --- two controllers with same tool number keep distinct pictures ---
+    tc_a, tc_b = job.Tools.Group[0], unused_tc
+    tc_b.ToolNumber = tc_a.ToolNumber
+    png_a = sheet.data_uri(b"\x89PNG\r\n\x1a\nA")
+    png_b = sheet.data_uri(b"\x89PNG\r\n\x1a\nB")
+    _, d_pics = sheet.make(job, s_unused, {}, {"tools": {tc_a.Name: png_a, tc_b.Name: png_b}})
+    pics_by_ctrl = {t["controller"]: t["picture"] for t in d_pics["tools"]}
+    check("tool pictures keyed by controller stay distinct on duplicate tool numbers", pics_by_ctrl.get(tc_a.Label) == png_a and pics_by_ctrl.get(tc_b.Label) == png_b)
+
+    # --- remote_post is never invoked by trace ---
+    import Path.Post.Processor as Processor
+    orig_get_pp = Processor.PostProcessorFactory.get_post_processor
+    remote_calls = []
+
+    def wrapped_get_pp(j, name):
+        inst = orig_get_pp(j, name)
+        if inst is not None and not isinstance(inst, Exception) and hasattr(inst, "remote_post"):
+            inst.remote_post = lambda secs: remote_calls.append(secs)
+        return inst
+
+    Processor.PostProcessorFactory.get_post_processor = wrapped_get_pp
+    try:
+        trace.post_items(job)
+    finally:
+        Processor.PostProcessorFactory.get_post_processor = orig_get_pp
+    check("post_items stops before remote_post", remote_calls == [], remote_calls)
+
+    # --- missing postprocessor returns CAMError fallback ---
+    m_missing = common.machine()
+    m_missing.name = "Missing Post Mill"
+    m_missing.postprocessor_file_name = "no_such_post_xyz"
+    from Machine.models.machine import MachineFactory
+    MachineFactory.save_configuration(m_missing)
+    job.Machine = m_missing.name
+    items_m, _, note_m = trace.post_items(job)
+    check("missing postprocessor returns None with load note", items_m is None and "could not be loaded" in note_m, note_m)
     FreeCAD.closeDocument(doc.Name)
 
-    # --- a job that cannot be posted ---
+    # --- a job that cannot be posted, and legacy WrapperPost tilted refusal ---
     doc = FreeCAD.newDocument("NoMachine")
     job, _, ops, _ = common.build(doc, with_machine=False)
+    job.PostProcessor = next((x for x in job.getEnumerationsOfProperty("PostProcessor") if x.endswith("_legacy")), "")
+    items_legacy, _, note_legacy = trace.post_items(job)
+    check("legacy post refuses tilted operation on no-machine job", items_legacy is None and "tilted" in note_legacy.lower(), note_legacy)
+    # disable tilted side op: remaining translated workplane op should be placed cleanly by WrapperPost
+    import Path.Main.Workplane as PathWorkplane
+    ops["side"].Active = False
+    wp_trans = PathWorkplane.createWorkplane(job, label="Shifted")
+    wp_trans.Placement = FreeCAD.Placement(FreeCAD.Vector(100, 0, 0), FreeCAD.Rotation())
+    ops["top"].Workplane = wp_trans
+    doc.recompute()
+    items_placed, _, note_placed = trace.post_items(job)
+    op_x = [c.Parameters["X"] for it in (items_placed or []) if it["type"] == "operation" and it["source"] == ops["top"] for c in it["commands"] if "X" in c.Parameters]
+    stored_x = min(c.Parameters["X"] for c in ops["top"].Path.Commands if "X" in c.Parameters)
+    check(
+        "legacy post places an operation on a shifted work plane: its path is stored in the plane's frame, "
+        "posted back where the part is",
+        items_placed is not None and op_x and abs(min(op_x) - (stored_x + 100.0)) < 1e-6 and abs(stored_x - min(op_x)) > 50,
+        (note_placed, stored_x, min(op_x) if op_x else None),
+    )
+    ops["top"].Workplane = None
+    ops["side"].Active = True
+    doc.recompute()
     job.PostProcessor = ""
     text, d = sheet.make(job, config.defaults(), {})
     check(
         "a job with no machine and no post still gets a sheet, from its toolpaths, and says so",
-        len(d["operations"]) == 3 and "could not be read from the post-processor" in text and wellformed(text),
-        [c["text"][:90] for c in d["checks"]],
+        len(d["operations"]) == 3 and "could not be read from the post-processor" in text and "(inferred)" in d["totals"]["tool_changes"] and wellformed(text),
+        (d["totals"]["tool_changes"], [c["text"][:90] for c in d["checks"]]),
     )
     FreeCAD.closeDocument(doc.Name)
     _ = PathUtil

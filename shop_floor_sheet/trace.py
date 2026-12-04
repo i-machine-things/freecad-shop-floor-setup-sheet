@@ -32,6 +32,12 @@ class Trace:
         self.posted = False  # read from the post-processor (False: from the document only)
         self.post = ""
         self.machine = None
+        self.tool_changes = 0  # M6 tool-change events in the posted program
+        self.dwell = 0.0  # G4 dwell outside operations (spindle wait, coolant delay)
+
+    @property
+    def time(self):
+        return sum(e["stats"].time for e in self.operations) + self.dwell
 
 
 def fixture_word(command):
@@ -70,6 +76,7 @@ class Stats:
         self.zmax = None
         self.no_feed = 0.0  # distance cut with no feed rate (feed 0): time unknown
         self.no_rapid_rate = False  # rapids with no rate to time them by
+        self.untracked_peck = False  # native peck cycle whose intermediate retracts were not timed
 
     def add(self, other):
         self.cut += other.cut
@@ -82,6 +89,7 @@ class Stats:
             self._z(z)
         self.no_feed += other.no_feed
         self.no_rapid_rate = self.no_rapid_rate or other.no_rapid_rate
+        self.untracked_peck = self.untracked_peck or other.untracked_peck
 
     def _z(self, z):
         if z is None:
@@ -171,8 +179,9 @@ def path_stats(commands, rates=None, start=(None, None, None)):
             elif None in pos[:2]:
                 d = _dist(pos, end)
             else:
-                start3 = (pos[0], pos[1], pos[2] if pos[2] is not None else end[2])
-                d = _arc_length(start3, end, params, name in ARC_CW)
+                z0 = pos[2] if pos[2] is not None else (end[2] if end[2] is not None else 0.0)
+                z1 = end[2] if end[2] is not None else z0
+                d = _arc_length((pos[0], pos[1], z0), (end[0], end[1], z1), params, name in ARC_CW)
             st.cut += d
             if feed > 0:
                 st.cut_time += d / feed
@@ -205,17 +214,51 @@ def _cycle(st, pos, params, name, feed, rates, retract, z0):
         st.no_rapid_rate = st.no_rapid_rate or t is None
     if r is not None and z is not None:
         depth = abs(r - z)
-        out = depth if name in FEED_OUT else 0.0
-        st.cut += depth + out
-        if feed > 0:
-            st.cut_time += (depth + out) / feed
-            st.feed_max = max(st.feed_max, feed)
+        q = float(params["Q"]) if params.get("Q") is not None else 0.0
+        if name == "G83" and q > 0 and r > z:
+            # each peck: feed down Q, rapid out to R, rapid back to the last depth. The control's
+            # small back-off above that depth (a parameter of its own) is left out.
+            clearance = 0.0
+            cur = r
+            while cur > z + 1e-12:
+                nxt = max(cur - q, z)
+                if cur < r - 1e-12:
+                    approach = cur + clearance
+                    d_app = abs(r - approach)
+                    st.rapid += d_app
+                    t = _rapid_time([x, y, r], [x, y, approach], rates)
+                    st.rapid_time += t or 0.0
+                    st.no_rapid_rate = st.no_rapid_rate or (t is None and d_app > 1e-9)
+                    plunge = approach - nxt
+                else:
+                    plunge = cur - nxt
+                st.cut += plunge
+                if feed > 0:
+                    st.cut_time += plunge / feed
+                    st.feed_max = max(st.feed_max, feed)
+                else:
+                    st.no_feed += plunge
+                d_ret = abs(r - nxt)
+                st.rapid += d_ret
+                t = _rapid_time([x, y, nxt], [x, y, r], rates)
+                st.rapid_time += t or 0.0
+                st.no_rapid_rate = st.no_rapid_rate or (t is None and d_ret > 1e-9)
+                cur = nxt
         else:
-            st.no_feed += depth + out
-        if name not in FEED_OUT:
-            st.rapid += depth
-            t = _rapid_time([x, y, z], [x, y, r], rates)
-            st.rapid_time += t or 0.0
+            if name == "G83" and r > z:  # a peck cycle without its Q: the pecks are not known
+                st.untracked_peck = True
+            out = depth if name in FEED_OUT else 0.0
+            st.cut += depth + out
+            if feed > 0:
+                st.cut_time += (depth + out) / feed
+                st.feed_max = max(st.feed_max, feed)
+            else:
+                st.no_feed += depth + out
+            if name not in FEED_OUT:
+                st.rapid += depth
+                t = _rapid_time([x, y, z], [x, y, r], rates)
+                st.rapid_time += t or 0.0
+                st.no_rapid_rate = st.no_rapid_rate or (t is None and depth > 1e-9)
         st._z(z)
         st._z(r)
     if name in ("G82", "G89"):
@@ -225,6 +268,7 @@ def _cycle(st, pos, params, name, feed, rates, retract, z0):
         st.rapid += back - r
         t = _rapid_time([x, y, r], [x, y, back], rates)
         st.rapid_time += t or 0.0
+        st.no_rapid_rate = st.no_rapid_rate or t is None
     pos[0], pos[1], pos[2] = x, y, back if back is not None else pos[2]
     st._z(pos[2])
 
@@ -283,8 +327,14 @@ def _words(text):
     fixture, rotary = None, {}
     for line in text.splitlines():
         line = re.sub(r"\(.*?\)|;.*$", "", line).upper()
-        for g in re.findall(r"G\s*(5[4-9](?:\.\d)?)", line):
-            fixture = "G" + g
+        for g, p in re.findall(r"G\s*(5[4-9](?:\.\d)?)(?:\s*P\s*(\d+))?", line):
+            if g == "54.1":
+                if not p and not re.search(r"\bG\s*0?4\b", line):
+                    m = re.search(r"\bP\s*(\d+)", line)
+                    p = m.group(1) if m else ""
+                fixture = "G54.1 P%d" % int(p) if p else "G54.1"
+            else:
+                fixture = "G" + g
         for letter, value in re.findall(r"\b([ABC])\s*([-+]?\d*\.?\d+)", line):
             rotary[letter] = float(value)
     return fixture, rotary
@@ -333,19 +383,22 @@ def post_items(job):
         p = Processor.PostProcessorFactory.get_post_processor(job, name)
     except Exception as e:
         return None, name, "its post-processor %r could not be loaded (%s)" % (name, e)
-    if p is None:
-        return None, name, "its post-processor %r could not be loaded" % name
+    if p is None or isinstance(p, Exception):
+        detail = " (%s)" % p if isinstance(p, Exception) else ""
+        return None, name, "its post-processor %r could not be loaded%s" % (name, detail)
     snap = []
     framed = []  # each operation's moves just after they are framed: still one for one with
     # the operation's own (the post's later steps may merge, split or add moves)
     if machine is not None:
+        class _Captured(Exception):
+            pass
+
         p._dialog_handled = True  # as the Post dialog runs it: no questions
-        original = p._optimize_duplicates_doubles
         original_frames = p._expand_workplane_frames
 
         def capture(postables):
             snap.extend(_snapshot(postables))
-            return original(postables)
+            raise _Captured()
 
         def frames(postables):
             result = original_frames(postables)
@@ -359,12 +412,23 @@ def post_items(job):
         p._expand_workplane_frames = frames
         try:
             p.export2()
+        except _Captured:
+            pass
         except Exception as e:
             if not snap:
                 return None, name, "posting it failed: %s" % e
     else:
         try:
-            snap.extend(_snapshot(p._buildPostList()))
+            if isinstance(p, Processor.WrapperPost):
+                p._refuse_tilted_operations()
+                postables = p._buildPostList()
+                p._place_operations(postables)
+            else:  # as export() posts it: the list as built, nothing placed
+                flag, _ = p.process_arguments()
+                if not flag:
+                    return None, name, "posting it failed: invalid post-processor arguments"
+                postables = p._buildPostList()
+            snap.extend(_snapshot(postables))
         except Exception as e:
             return None, name, "posting it failed: %s" % e
         framed.extend(it["commands"] for it in snap if it["type"] == "operation")
@@ -416,10 +480,17 @@ def walk(items, machine=None, base_op=None):
             if f or r:
                 pos = (None, None, None)
         if kind != "operation":
+            if it["text"]:
+                stripped = re.sub(r"\(.*?\)|;.*$", "", it["text"], flags=re.MULTILINE).upper()
+                tr.tool_changes += len(re.findall(r"\bM0?6\b", stripped))
             for c in it["commands"]:
                 name = c.Name.upper()
                 if name in ("G20", "G21"):
                     tr.units = name
+                if name in ("M6", "M06"):
+                    tr.tool_changes += 1
+                if name in ("G4", "G04"):
+                    tr.dwell += float(c.Parameters.get("P", 0.0))
                 if FIXTURE.match(name):
                     fixture = fixture_word(c)
                     pos = (None, None, None)

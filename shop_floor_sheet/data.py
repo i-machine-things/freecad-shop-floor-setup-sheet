@@ -3,6 +3,7 @@
 program's units."""
 
 import datetime
+import json
 import os
 import re
 
@@ -205,6 +206,7 @@ def _document_trace(job):
     tr = trace.Trace()
     first = job.Fixtures[0] if getattr(job, "Fixtures", None) else ""
     frame = program_frame(job)
+    prev_sig = None
     for op in job.Operations.Group:
         if not getattr(op, "Active", True) or not hasattr(op, "Path"):
             continue
@@ -213,6 +215,11 @@ def _document_trace(job):
             path = PathUtil.applyPlacementToPath(frame.inverse(), path)
         base = base_op(op)
         tc = getattr(base, "ToolController", None)
+        if tc is not None:
+            sig = (getattr(tc, "ToolNumber", None), getattr(tc, "SpindleSpeed", None), getattr(tc, "SpindleDir", None))
+            if sig != prev_sig:
+                tr.tool_changes += 1
+                prev_sig = sig
         st, _ = trace.path_stats(path.Commands, trace.rapid_rates(tc, None))
         plane = getattr(base, "Workplane", None)
         tr.operations.append(
@@ -283,11 +290,37 @@ def trace_job(job):
     return tr
 
 
+def _effective_post_properties(job, machine):
+    """The post-processor's effective configuration for job (machine defaults, schema defaults,
+    and job overrides)."""
+    if machine is not None and getattr(machine, "postprocessor_file_name", ""):
+        try:
+            import Path.Post.Processor as Processor
+
+            p = Processor.PostProcessorFactory.get_post_processor(job, machine.postprocessor_file_name)
+            if p is not None and not isinstance(p, Exception) and hasattr(p, "build_configuration_bundle"):
+                p._machine = machine  # the bundle starts from the machine's own post properties
+                return p.build_configuration_bundle()
+        except Exception:
+            pass
+    props = dict(getattr(machine, "postprocessor_properties", {}) or {}) if machine is not None else {}
+    raw = getattr(job, "PostProcessorPropertyOverrides", "") or ""
+    if raw:
+        try:
+            overrides = json.loads(raw)
+            if isinstance(overrides, dict):
+                props.update(overrides)
+        except Exception:
+            pass
+    return props
+
+
 def program_number(job, machine):
     number = 0
-    if machine is not None:
+    props = _effective_post_properties(job, machine)
+    if props:
         try:
-            number = int(machine.postprocessor_properties.get("program_number", 0) or 0)
+            number = int(props.get("program_number", 0) or 0)
         except (TypeError, ValueError):
             number = 0
     if number:
@@ -301,7 +334,8 @@ def program_number(job, machine):
 def collect(job, settings, job_values=None, pictures=None, tr=None):
     """The sheet's data for job: a dict for the template (see the README's template reference).
     job_values: the job's own fields (default: as saved on the job). pictures: {"setup": data
-    URI, "tools": {tool number: data URI}} (made in the GUI). tr: its Trace, if made already."""
+    URI, "tools": {controller name or tool number: data URI}} (made in the GUI). tr: its Trace,
+    if made already."""
     pictures = pictures or {}
     tr = tr or trace_job(job)
     machine = getattr(tr, "machine", None)
@@ -320,8 +354,9 @@ def collect(job, settings, job_values=None, pictures=None, tr=None):
     if tr.note:
         checks.append(
             "The program could not be read from the post-processor (%s), so this sheet is made "
-            "from the document's toolpaths: no index positions, and positions in the %s's "
-            "coordinates." % (tr.note, "WCS" if getattr(job, "WorkCoordinateSystem", None) else "document")
+            "from the document's toolpaths: no index positions, tool changes are inferred from "
+            "operation order, and positions in the %s's coordinates."
+            % (tr.note, "WCS" if getattr(job, "WorkCoordinateSystem", None) else "document")
         )
 
     # --- operations ---
@@ -340,7 +375,7 @@ def collect(job, settings, job_values=None, pictures=None, tr=None):
         tool_ops.setdefault(_name(tc), []).append(e)
         plane = getattr(base, "Workplane", None)
         time = st.time
-        flag = st.no_feed > 1e-9 or st.no_rapid_rate
+        flag = st.no_feed > 1e-9 or st.no_rapid_rate or st.untracked_peck
         v = {
             "number": "%d/%d" % (i + 1, n),
             "name": op.Label,
@@ -376,6 +411,10 @@ def collect(job, settings, job_values=None, pictures=None, tr=None):
                 "%s: no rapid rate to time its rapids by: set the job's Rapid Speeds (Job > Setup > "
                 "Default Values) or the machine's axis speeds. Its time leaves the rapids out." % op.Label
             )
+        if st.untracked_peck:
+            checks.append(
+                "%s uses a peck cycle whose intermediate retracts are not timed." % op.Label
+            )
 
     # --- tools ---
     if not settings.get("used_tools_only", True):
@@ -393,7 +432,9 @@ def collect(job, settings, job_values=None, pictures=None, tr=None):
         if angle_value is None:
             angle_value = tool_value(tc, "CuttingEdgeAngle")
         coolants = sorted({base_op(e["op"]).CoolantMode for e in entries if getattr(base_op(e["op"]), "CoolantMode", "None") not in ("None", "")})
-        flag = st.no_feed > 1e-9 or st.no_rapid_rate
+        flag = st.no_feed > 1e-9 or st.no_rapid_rate or st.untracked_peck
+        tools_pics = pictures.get("tools") or {}
+        pic_uri = tools_pics[_name(tc)] if _name(tc) in tools_pics else tools_pics.get(number, "")
         v = {
             "number": "T%s" % number,
             "offsets": "H%s D%s" % (number, number),
@@ -416,7 +457,7 @@ def collect(job, settings, job_values=None, pictures=None, tr=None):
             "cutting_distance": u.length(st.cut),
             "cycle_time": duration(st.time) + (" *" if flag else "") if entries else "",
             "controller": tc.Label,
-            "picture": (pictures.get("tools") or {}).get(number, ""),
+            "picture": pic_uri,
         }
         for f in config.section(settings, "tools")["fields"]:
             if f["key"].startswith(config.PROP):
@@ -471,20 +512,20 @@ def collect(job, settings, job_values=None, pictures=None, tr=None):
 
         bb = _box_in(Part.makeCompound([m.Shape for m in models]), frame)
         setup["part_size"] = u.size((bb.XLength, bb.YLength, bb.ZLength))
-    spindles = [float(getattr(tc, "SpindleSpeed", 0.0) or 0.0) for tc in tools_order]
-    changes = len([tc for tc in tools_order if tool_ops.get(_name(tc))])
-    total_time = total.time + changes * float(settings.get("tool_change_time", 0.0) or 0.0)
+    spindles = [float(getattr(tc, "SpindleSpeed", 0.0) or 0.0) for tc in tools_order if tool_ops.get(_name(tc))]
+    changes = getattr(tr, "tool_changes", 0)
+    total_time = total.time + getattr(tr, "dwell", 0.0) + changes * float(settings.get("tool_change_time", 0.0) or 0.0)
     totals = {
         "operations": str(n),
         "tools": ", ".join("T%s" % getattr(tc, "ToolNumber", "") for tc in tools_order if tool_ops.get(_name(tc))),
-        "tool_changes": str(changes),
+        "tool_changes": ("%d (inferred)" % changes) if (not getattr(tr, "posted", False) and changes) else str(changes),
         "z_max": u.length(total.zmax),
         "z_min": u.length(total.zmin),
         "feed_max": u.feed(total.feed_max),
         "spindle_max": "%d rpm" % round(max(spindles)) if spindles and max(spindles) else "",
         "cutting_distance": u.length(total.cut),
         "rapid_distance": u.length(total.rapid),
-        "cycle_time": duration(total_time) + (" *" if total.no_feed > 1e-9 or total.no_rapid_rate else ""),
+        "cycle_time": duration(total_time) + (" *" if total.no_feed > 1e-9 or total.no_rapid_rate or total.untracked_peck else ""),
     }
 
     # --- the job ---

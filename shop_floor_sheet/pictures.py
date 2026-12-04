@@ -171,9 +171,10 @@ def setup_picture(job, width=900, height=600, frames=None, scale=1):
     animated = view.isAnimationEnabled() if hasattr(view, "isAnimationEnabled") else False
     fd, path = tempfile.mkstemp(suffix=".png")
     os.close(fd)
-    scene = objects_root(view) if frames else None
+    scene = None
     overlay = None
     try:
+        scene = objects_root(view) if frames else None
         if scene is not None:
             overlay = _gnomons(frames, _gnomon_length(job), scale)
             scene.addChild(overlay)
@@ -200,11 +201,17 @@ def setup_picture(job, width=900, height=600, frames=None, scale=1):
     finally:
         if overlay is not None:
             scene.removeChild(overlay)
-        for name, visible in saved.items():
-            o = job.Document.getObject(name)
-            vo = getattr(o, "ViewObject", None) if o is not None else None
-            if vo is not None and vo.Visibility != visible:
-                vo.Visibility = visible
+        # Re-apply until fixed point because showing a group also shows its children in FreeCAD.
+        for _ in range(len(saved) + 1):
+            changed = False
+            for name, visible in saved.items():
+                o = job.Document.getObject(name)
+                vo = getattr(o, "ViewObject", None) if o is not None else None
+                if vo is not None and vo.Visibility != visible:
+                    vo.Visibility = visible
+                    changed = True
+            if not changed:
+                break
         try:
             view.setCamera(camera)
             if cube:
@@ -221,7 +228,7 @@ def setup_picture(job, width=900, height=600, frames=None, scale=1):
 
 
 def tool_pictures(job):
-    """{tool number: data: URI} of each tool bit's own picture (FreeCAD's tool library
+    """{controller name: data: URI} of each tool bit's own picture (FreeCAD's tool library
     thumbnail), for the tools that have one."""
     out = {}
     for tc in job.Tools.Group:
@@ -232,5 +239,5 @@ def tool_pictures(job):
         except Exception:
             raw = None
         if raw:
-            out[tc.ToolNumber] = sheet.data_uri(raw)
+            out[tc.Name] = sheet.data_uri(raw)
     return out
