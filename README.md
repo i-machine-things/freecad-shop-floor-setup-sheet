@@ -28,8 +28,12 @@ The sheet is made from the job's program as the job's own post-processor writes 
 before the post writes it out. So it says what the program does, whatever the post and whatever
 add-ons change the posting:
 
-- **Job**: program number (as the post writes it: the machine's, or the job's own override),
-  job, document, machine, units, date, and your own fields.
+- **Job**: the program number as the post writes it (O0100; Haas O00100). It is FreeCAD's own:
+  set for the machine in the Machine Editor, or for the job in the Post dialog's Options tab.
+  Then the job, the document's file with its folder, the G-code file the post writes to (named
+  as FreeCAD's Post command names it, from the job's output file setting, before the job is
+  even posted; one per section when the job splits its output), machine, units, date, and your
+  own fields.
 - **Setup**: the WCS (with [CAM WCS](https://github.com/i-machine-things/freecad-cam-wcs), the
   job's WCS; else the document's origin), the work offsets, the stock's size and corners from
   program zero, and a picture of the part on its stock, as it sits on the machine: FreeCAD's

@@ -290,17 +290,29 @@ def trace_job(job):
     return tr
 
 
+def _machine_post(job, machine):
+    """The job's machine's post-processor, or None."""
+    if machine is None or not getattr(machine, "postprocessor_file_name", ""):
+        return None
+    try:
+        import Path.Post.Processor as Processor
+
+        p = Processor.PostProcessorFactory.get_post_processor(job, machine.postprocessor_file_name)
+    except Exception:
+        return None
+    if p is None or isinstance(p, Exception):
+        return None
+    p._machine = machine  # its configuration starts from the machine's own post properties
+    return p
+
+
 def _effective_post_properties(job, machine):
     """The post-processor's effective configuration for job (machine defaults, schema defaults,
     and job overrides)."""
-    if machine is not None and getattr(machine, "postprocessor_file_name", ""):
+    p = _machine_post(job, machine)
+    if p is not None and hasattr(p, "build_configuration_bundle"):
         try:
-            import Path.Post.Processor as Processor
-
-            p = Processor.PostProcessorFactory.get_post_processor(job, machine.postprocessor_file_name)
-            if p is not None and not isinstance(p, Exception) and hasattr(p, "build_configuration_bundle"):
-                p._machine = machine  # the bundle starts from the machine's own post properties
-                return p.build_configuration_bundle()
+            return p.build_configuration_bundle()
         except Exception:
             pass
     props = dict(getattr(machine, "postprocessor_properties", {}) or {}) if machine is not None else {}
@@ -316,19 +328,43 @@ def _effective_post_properties(job, machine):
 
 
 def program_number(job, machine):
-    number = 0
-    props = _effective_post_properties(job, machine)
-    if props:
-        try:
-            number = int(props.get("program_number", 0) or 0)
-        except (TypeError, ValueError):
-            number = 0
+    """The program number as the job's post writes it: FreeCAD's own per-job program number
+    (the machine's, or the job's override from the Post dialog's Options tab), zero-padded as
+    the post pads it (O0100; Haas O00100). Else the name of the file the job was last posted
+    to; else the job's label."""
+    try:
+        number = int(_effective_post_properties(job, machine).get("program_number", 0) or 0)
+    except (TypeError, ValueError):
+        number = 0
     if number:
-        return "O%d" % number
+        digits = getattr(_machine_post(job, machine), "PROGRAM_NUMBER_DIGITS", 0) or 0
+        return "O%0*d" % (int(digits), number)
     out = getattr(job, "LastPostProcessOutput", "") or ""
     if out:
         return os.path.splitext(os.path.basename(out))[0]
     return job.Label
+
+
+def program_files(job, tr, machine=None):
+    """The G-code file names the job's post writes to, as FreeCAD's Post command names them:
+    the job's output file setting, one file per section when the job splits its output."""
+    try:
+        import Path.Post.Utils as PostUtils
+
+        ext = None
+        if machine is not None:  # the current posts: the extension from their configuration
+            ext = _effective_post_properties(job, machine).get("file_extension") or None
+        generator = PostUtils.FilenameGenerator(job=job, file_extension=ext)
+        names = generator.generate_filenames()
+        sections = list(getattr(tr, "sections", None) or []) if getattr(tr, "posted", False) else []
+        out = []
+        for section in sections or ["allitems"]:
+            generator.set_subpartname("" if section == "allitems" else section)
+            out.append(os.path.basename(next(names)))
+        return out
+    except Exception:
+        last = getattr(job, "LastPostProcessOutput", "") or ""
+        return [os.path.basename(last)] if last else []
 
 
 def collect(job, settings, job_values=None, pictures=None, tr=None):
@@ -536,10 +572,10 @@ def collect(job, settings, job_values=None, pictures=None, tr=None):
         "program": program_number(job, machine),
         "job": job.Label,
         "description": getattr(job, "Description", "") or "",
-        "document": os.path.basename(doc.FileName) if doc.FileName else doc.Label,
+        "document": doc.FileName if doc.FileName else "%s (not saved)" % doc.Label,
         "machine": getattr(job, "Machine", "") or "",
         "post": tr.post,
-        "gcode_file": os.path.basename(gcode),
+        "gcode_file": ", ".join(program_files(job, tr, machine)) or os.path.basename(gcode),
         "units": "Inch (G20)" if inch else "Metric (G21)",
         "date": datetime.datetime.now().strftime("%Y-%m-%d %H:%M"),
     }

@@ -118,7 +118,7 @@ def main():
     )
 
     doc = FreeCAD.newDocument("SheetGui")
-    job, model, ops, plane = common.build(doc)
+    job, model, ops, plane = common.build(doc, program_number=100)  # FreeCAD's own, set for the machine's post
     doc.recompute()
     FreeCADGui.SendMsgToActiveView("ViewFit")
     settle(10)
@@ -131,7 +131,11 @@ def main():
     settle(10)
     rows = [f["key"] for f in config.load()["job_fields"]]
     check("the Make dialog lists the job's own fields, empty for a new job", list(dlg.editors) == rows and not any(dlg.values().values()), list(dlg.editors))
-    check("it would save the sheet next to the document, named from the program", dlg.path.text().endswith("Job setup sheet.html"), dlg.path.text())
+    check(
+        "it would save the sheet next to the document, named from the program number as the post writes it",
+        dlg.path.text().endswith("O0100 setup sheet.html"),
+        dlg.path.text(),
+    )
     dlg.editors["part_number"].setText("PN-GUI-1")
     dlg.editors["notes"].setPlainText("Clamp on the 60 mm faces.\nIndicate the back edge.")
     settle(5)

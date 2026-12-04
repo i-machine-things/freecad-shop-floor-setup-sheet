@@ -504,7 +504,40 @@ def job_tests():
     job.PostProcessorPropertyOverrides = '{"program_number": 2002}'
     _, d_ov = sheet.make(job, config.defaults(), {})
     check("job PostProcessorPropertyOverrides overrides machine program number", d_ov["program"] == "O2002", d_ov["program"])
+    job.PostProcessorPropertyOverrides = '{"program_number": 100}'
+    _, d_pad = sheet.make(job, config.defaults(), {})
+    check("and is written as the Fanuc post writes it, four digits: O0100", d_pad["program"] == "O0100", d_pad["program"])
     job.PostProcessorPropertyOverrides = "{}"
+    check(
+        "a document never saved is named by its label, and says so",
+        d["job"]["document"] == "Numbered (not saved)",
+        d["job"]["document"],
+    )
+    saved_as = os.path.join(OUT, "numbered.FCStd")
+    doc.saveAs(saved_as)
+    job.PostProcessorOutputFile = "%D/%j-prog.tap"
+    _, d_file = sheet.make(job, config.defaults(), {})
+    check(
+        "once saved, the document's file with its folder; the G-code file as the Post command names it, before "
+        "any posting: the job's output file setting, the extension the machine's post sets (nc)",
+        d_file["job"]["document"] == saved_as and d_file["job"]["gcode_file"] == "Job-prog.nc"
+        and not getattr(job, "LastPostProcessOutput", ""),
+        (d_file["job"]["document"], d_file["job"]["gcode_file"]),
+    )
+    job.SplitOutput = True
+    kept_order, job.OrderOutputBy = job.OrderOutputBy, "Tool"  # a file per tool
+    tr_split = data.trace_job(job)
+    _, d_split = sheet.make(job, config.defaults(), {}, tr=tr_split)
+    files = d_split["job"]["gcode_file"].split(", ")
+    check(
+        "split output: one file per section of the program, named for its section, and numbered after the "
+        "first, as FreeCAD's Post command numbers them",
+        len(tr_split.sections) > 1
+        and files == ["Job-prog-%s%s.nc" % (section, "-%d" % i if i else "") for i, section in enumerate(tr_split.sections)],
+        (tr_split.sections, files),
+    )
+    job.SplitOutput = False
+    job.OrderOutputBy = kept_order
 
     # --- unused high-RPM tool and repeated tool changes ---
     unused_tc = common.tc(doc, job, "5mm_Endmill", 7, 10.0, 5.0, 12000)
