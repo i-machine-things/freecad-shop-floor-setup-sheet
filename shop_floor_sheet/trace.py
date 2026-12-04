@@ -43,8 +43,8 @@ class Trace:
 
 MAX_PECKS = 1000  # a G83 with more pecks is timed as one plunge and marked incomplete
 # whole G-code words, spaces between words optional (N10G4P10): not part of a longer number
-M6_WORD = re.compile(r"(?<![A-Z])M0*6(?![0-9.])")  # M6, M06, M06T1, N10M6; not M60 or M16
-G4_WORD = re.compile(r"(?<![A-Z])G0*4(?![0-9.])")  # G4, G04, N10G4P10; not G40 or G43
+M6_WORD = re.compile(r"(?<![A-Z])M0*6(?:\.0*)?(?![0-9.])")  # M6, M06, M6.0, M06T1, N10M6; not M60, M16
+G4_WORD = re.compile(r"(?<![A-Z])G0*4(?:\.0*)?(?![0-9.])")  # G4, G04, G4.0, N10G4P10; not G40, G43, G4.1
 
 
 def _suppressed(command):

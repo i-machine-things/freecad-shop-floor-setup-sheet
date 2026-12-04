@@ -145,10 +145,11 @@ def pure():
         (tiny, _time.monotonic() - started),
     )
     check(
-        "an M6 is a whole word, spaces optional: M06T1, M6 T2 and N10M6T3 count, M60 and M16 do not; N10G4P10 is a "
-        "dwell, G40 and G43 are not; G0B90. turns B",
-        len(trace.M6_WORD.findall("M06T1\nM6 T2\nM60\nM16\nN10M6T3")) == 3 and not trace.G4_WORD.search("G40 G43 H1")
-        and trace.G4_WORD.search("N10G4P10") and trace._words("G0B90.")[1] == {"B": 90.0},
+        "an M6 is a whole word, spaces optional: M06T1, M6 T2, N10M6T3 and M6.0 count, M60, M16 and M6.5 do not; "
+        "N10G4P10 and G4.0 are dwells, G40, G43 and G4.1 are not; G0B90. turns B",
+        len(trace.M6_WORD.findall("M06T1\nM6 T2\nM60\nM16\nN10M6T3\nM6.0 T4\nM6.5")) == 4
+        and not trace.G4_WORD.search("G40 G43 H1 G4.1") and trace.G4_WORD.search("N10G4P10") and trace.G4_WORD.search("G4.0 P10")
+        and trace._words("G0B90.")[1] == {"B": 90.0},
     )
     import Path as _Path
 
